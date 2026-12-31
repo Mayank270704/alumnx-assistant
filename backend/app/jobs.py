@@ -454,7 +454,9 @@ async def find_jobs(
                and (not work_mode or _mode(f"{j.get('mode', '')} {j['location']}") == _mode(work_mode))]
         asked = {"asked_for": ", ".join(filter(None, [*places, work_mode])), "none_fit_the_place_or_mode": not fit}
         jobs = fit or jobs
-    jobs = jobs[:20]
+    # Code reads short listings for free, so more of them are compared. At most 20 long posts go to the AI.
+    long_posts = [j for j in jobs if not j.get("only_fields")][:20] if me else []
+    jobs = [j for j in jobs if j.get("only_fields") or j in long_posts][:60] if me else jobs[:20]
     info = asked | {"found": found, "unique": len(jobs), "searches": len(good),
                     "failed_searches": len(results) - len(good)}
     if not jobs:

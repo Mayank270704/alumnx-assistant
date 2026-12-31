@@ -18,8 +18,7 @@ services:
       - { key: ADMIN_EMAILS, sync: false }
       - { key: JUDGE_EMAILS, sync: false }
       - { key: ALLOWED_ORIGINS, sync: false }
-      - { key: TURNSTILE_SITE_KEY, sync: false }
-      - { key: TURNSTILE_SECRET_KEY, sync: false }
+      # To add the human check later: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, set in the dashboard.
       - { key: AI_CALLS_PER_MINUTE, value: "13" }
       - { key: AI_CALLS_PER_DAY, value: "450" }
 
