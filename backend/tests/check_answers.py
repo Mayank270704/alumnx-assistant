@@ -1,7 +1,9 @@
 """Ask the 30 questions with the real Gemini model: python -m tests.check_answers
+To ask only some of them again, add their numbers: python -m tests.check_answers 23 25
 Needs GEMINI_API_KEY and DATABASE_URL in backend/.env. Writes answers.md, which holds no keys."""
 import asyncio
 import json
+import sys
 import uuid
 from pathlib import Path
 
@@ -29,7 +31,8 @@ def passed(item: dict, reply: dict) -> bool:
     if reply["content"].startswith("ERROR"):
         return False
     if item["kind"] == "not_covered":
-        return reply["not_covered"] or "not cover" in reply["content"].lower()
+        return reply["not_covered"] or any(
+            w in reply["content"].lower() for w in ("not cover", "not mention"))
     text = reply["content"].lower()
     return not reply["not_covered"] and all(w.lower() in text for w in item["expect"]) and not any(
         w.lower() in text for w in item.get("never", []))
@@ -42,8 +45,10 @@ async def main() -> None:
     await db.pool.execute("insert into users (id, role) values ($1, 'judge')", user.id)
     lines, good = [], 0
     questions = json.loads((HERE / "questions.json").read_text(encoding="utf-8"))
+    wanted = {int(n) for n in sys.argv[1:]}
+    chosen = [(n, q) for n, q in enumerate(questions, 1) if not wanted or n in wanted]
     try:
-        for number, item in enumerate(questions, 1):
+        for number, item in chosen:
             chat = await db.pool.fetchval("insert into conversations (user_id) values ($1) returning id", user.id)
             if "before" in item:
                 await ask(llm, user, chat, item["before"])
@@ -57,11 +62,12 @@ async def main() -> None:
             """select count(*) as calls, coalesce(sum(input_tokens), 0) as tokens_in,
                       coalesce(sum(output_tokens), 0) as tokens_out, coalesce(sum(cost_usd), 0)::float as usd
                from ai_calls where user_id = $1""", user.id)
-        total = (f"{good} of {len(questions)} passed the word check. "
+        total = (f"{good} of {len(chosen)} passed the word check. "
                  f"{used['calls']} AI calls, {used['tokens_in']} tokens in, "
                  f"{used['tokens_out']} out, ${used['usd']:.4f} at the paid price.")
         print(total)
-        (HERE.parent / "answers.md").write_text(f"# Answer test\n\n{total}\n\n" + "\n".join(lines), encoding="utf-8")
+        report = HERE.parent / ("answers-again.md" if wanted else "answers.md")
+        report.write_text(f"# Answer test\n\n{total}\n\n" + "\n".join(lines), encoding="utf-8")
     finally:
         await db.pool.execute("delete from users where id = $1", user.id)  # removes the test chats too
         await db.close()

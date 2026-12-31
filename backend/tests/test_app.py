@@ -47,6 +47,21 @@ async def test_wrong_fee_is_never_shown(api):
     assert "25,000" not in str(events)
 
 
+async def test_plain_not_covered_sentence_counts_as_not_covered(api):
+    said = "The Knowledge Base does not cover the refund policy."
+    client = api.script(said, said)
+    reply = last(await api.say(await api.chat(), "What is the refund policy?"))
+    assert "will not guess" in reply["content"] and "support@example.test" in reply["content"]
+    assert len(client.calls) == 2
+
+
+async def test_partly_covered_answer_is_kept(api):
+    said = "The Alpha Course fee is ₹10,000, but the Knowledge Base does not cover EMI."
+    client = api.script(said)
+    assert last(await api.say(await api.chat(), "Alpha Course fee, and is there EMI?"))["content"] == said
+    assert len(client.calls) == 1
+
+
 async def test_not_covered_after_a_second_search(api):
     client = api.script("[NOT_COVERED]", "[NOT_COVERED]")
     reply = last(await api.say(await api.chat(), "Is there a hostel?"))

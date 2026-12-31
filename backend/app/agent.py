@@ -28,6 +28,8 @@ ALUMNX QUESTIONS
 - If the sections do not answer the question, call search_knowledge_base once with other words.
 - If they still do not answer it, reply with exactly {NOT_COVERED} and nothing else.
 - If only a part is covered, answer that part and say plainly which part the Knowledge Base does not cover.
+- If the sections do not mention something, never say that Alumnx does not have it or do it. Say what they do
+  say, and that the Knowledge Base does not mention the rest.
 - If the user states something wrong about Alumnx, correct it from the sections.
 - When you give a fee, a date or a duration, name the course it belongs to in the same sentence.
   Copy it as it is written. Never add up, convert or estimate.
@@ -79,6 +81,11 @@ TOOLS = [types.Tool(function_declarations=[
 _GREETING = re.compile(
     r"(?:hi+|hello+|hey+|hii+|namaste|good (?:morning|afternoon|evening))(?: there| alumnx| team)?[\s!.,]*", re.I)
 _THANKS = re.compile(r"(?:ok(?:ay)?[ ,]*)?(?:thanks?(?: you)?(?: so much| a lot)?|thx|ty)[\s!.,]*", re.I)
+# A whole reply that only says "the Knowledge Base does not cover this" means the same as the mark.
+_ONLY_NOT_COVERED = re.compile(
+    r"(?:(?:i am |i'm )?sorry,? )?(?:but )?the (?:alumnx )?knowledge base "
+    r"(?:does |do )?(?:not|cannot|doesn['’]t)\s+(?:cover|mention|include|say|contain)"
+    r"(?:(?!\bbut\b|,)[^.!?\n])*[.!]?", re.I)
 GREETING_REPLY = ("Hello! 👋 I am the Alumnx AI Labs assistant.\n\nI can answer questions about Alumnx and its "
                   "courses, and find jobs that fit your resume. What would you like to know?")
 THANKS_REPLY = "You're welcome! 😊 Ask me anything else about Alumnx or jobs."
@@ -178,6 +185,10 @@ class Turn:
                 continue
 
             text = step.text.strip()
+            if _ONLY_NOT_COVERED.fullmatch(text):
+                text = NOT_COVERED
+                if gate.sent:
+                    yield {"type": "reset"}
             if NOT_COVERED in text:
                 if self.searches < 2 and not last:
                     # The design promises a second search before saying "not covered".

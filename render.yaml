@@ -20,8 +20,8 @@ services:
       - { key: ALLOWED_ORIGINS, sync: false }
       - { key: TURNSTILE_SITE_KEY, sync: false }
       - { key: TURNSTILE_SECRET_KEY, sync: false }
-      - { key: AI_CALLS_PER_MINUTE, value: "10" }
-      - { key: AI_CALLS_PER_DAY, value: "400" }
+      - { key: AI_CALLS_PER_MINUTE, value: "13" }
+      - { key: AI_CALLS_PER_DAY, value: "450" }
 
   - type: web
     name: alumnx-assistant

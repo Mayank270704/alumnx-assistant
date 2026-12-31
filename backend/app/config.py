@@ -48,8 +48,8 @@ class Settings:
     price_out: float = float(os.getenv("PRICE_OUTPUT_PER_M", "2.50"))
 
     # Free-quota protection. Set these to the numbers shown in Google AI Studio.
-    ai_calls_per_minute: int = _int("AI_CALLS_PER_MINUTE", 10)
-    ai_calls_per_day: int = _int("AI_CALLS_PER_DAY", 400)
+    ai_calls_per_minute: int = _int("AI_CALLS_PER_MINUTE", 13)
+    ai_calls_per_day: int = _int("AI_CALLS_PER_DAY", 450)
     ai_max_parallel: int = _int("AI_MAX_PARALLEL", 3)
     judge_reserve_percent: int = _int("JUDGE_RESERVE_PERCENT", 20)
 
