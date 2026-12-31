@@ -38,6 +38,7 @@ export function Login({ config, onDone }: { config: Config; onDone: () => void }
         <button className="secondary" disabled={busy}>Log in</button>
       </form>
       {error && <p className="error" role="alert">{error}</p>}
+      <p className="or">By logging in, you agree to the <a href="/privacy.html">privacy policy</a>.</p>
     </main>
   );
 }
