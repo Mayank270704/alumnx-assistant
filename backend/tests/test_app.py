@@ -7,7 +7,9 @@ from mcp.server.mcpserver import MCPServer
 
 from app import db, insight, kb
 from app.config import settings
-from app.jobs import JobsPortal, ToolNotAllowed
+from app.jobs import JobsPortal, ToolNotAllowed, find_jobs
+from app.llm import CallContext
+from app.resume import Profile
 
 from .conftest import last
 from .fakes import fake_portal
@@ -210,6 +212,19 @@ async def test_only_the_asked_place_is_shown(api):
     assert len(jobs) == 3
     told = api.llm.client.calls[-1][1][-1].parts[0].function_response.response
     assert told["none_fit_the_place_or_mode"] is True
+
+
+async def test_remote_means_confirmed_remote_and_strangers_get_no_job(api):
+    api.script()
+    portal = JobsPortal(fake_portal(jobs=[
+        {"title": "AI Engineer", "url": "https://a.test/1", "location": "Pune"},
+        {"title": "Data Engineer", "url": "https://a.test/2", "location": "India", "mode": "remote"}]))
+    ctx = CallContext()
+    found = await find_jobs(api.llm, portal, None, ["Engineer"], ctx, work_mode="remote")
+    assert [j["title"] for j in found["jobs"]] == ["Data Engineer"]
+    chef = Profile(skills=["Cooking"], experience_years=1, target_roles=["Chef"])
+    found = await find_jobs(api.llm, portal, chef, [], ctx)
+    assert found["jobs"] == [] and len(found["hidden"]) == 2
 
 
 async def test_what_if_i_learn_docker(api):

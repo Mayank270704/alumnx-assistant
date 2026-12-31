@@ -106,6 +106,14 @@ def test_the_real_portal_format():
     assert not in_place(agent, ["Pune"])
 
 
+def test_broader_skills_and_fresher_roles():
+    senior = Profile(skills=["LangGraph", "RAG"], experience_years=6)
+    needs = {"required_skills": ["GENAI", "Agentic AI", "Vector Databases"]}
+    assert score(job(needs), senior)["missing"] == ["Vector Databases"]
+    assert broken_must_have(job({}, title="Trainee - AI (Freshers)"), senior)
+    assert not broken_must_have(job({}, title="Internal Tools Engineer"), senior)
+
+
 def test_portal_inputs_are_filled():
     schema = {"properties": {"resumeText": {"type": "string"}, "topN": {"type": "number"}},
               "required": ["resumeText"]}

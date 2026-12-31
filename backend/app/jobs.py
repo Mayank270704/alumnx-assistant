@@ -312,6 +312,17 @@ _SAME = {
 }
 
 
+# Someone with the skill on the left also knows the broader one on the right.
+_GENAI = {"rag", "langchain", "langgraph", "llamaindex", "largelanguagemodels", "promptengineering", "crewai"}
+_IMPLIES = {
+    "generativeai": _GENAI, "largelanguagemodels": _GENAI,
+    "aiagents": {"langgraph", "crewai", "googleadk", "agenticai"},
+    "agenticai": {"langgraph", "crewai", "googleadk", "aiagents"},
+    "artificialintelligence": _GENAI | {"machinelearning", "deeplearning", "generativeai"},
+    "machinelearning": {"deeplearning", "scikitlearn", "pytorch", "tensorflow"},
+}
+
+
 def skill_key(skill: str) -> str:
     key = re.sub(r"[^a-z0-9+#]", "", re.sub(r"\(.*?\)", "", skill.lower()))
     return _SAME.get(key, key)
@@ -319,8 +330,8 @@ def skill_key(skill: str) -> str:
 
 def _has(skill: str, mine: set[str]) -> bool:
     # "Python/Java" or "SQL or NoSQL" is met by either one.
-    options = re.split(r"\s*(?:/|\bor\b)\s*", skill, flags=re.I)
-    return skill_key(skill) in mine or any(skill_key(o) in mine for o in options if o)
+    options = [skill, *re.split(r"\s*(?:/|\bor\b)\s*", skill, flags=re.I)]
+    return any(skill_key(o) in mine or _IMPLIES.get(skill_key(o), set()) & mine for o in options if o)
 
 
 _DEGREES = [("phd", 4), ("doctorate", 4), ("master", 3), ("mtech", 3), ("mca", 3), ("mba", 3), ("msc", 3),
@@ -357,10 +368,18 @@ def broken_must_have(job: dict, me: Profile) -> str:
     # Up to one year short still gets a (lower) score; more than that is a clear no.
     if needs["min_years"] > me.experience_years + 1:
         return f"needs {needs['min_years']:g}+ years of experience"
+    if me.experience_years >= 2 and re.search(r"\b(?:intern|internship|trainee|freshers?)\b", job["title"], re.I):
+        return "is an internship or fresher role"
     wanted, have = _degree_level(needs["required_degree"]), _degree_level(" ; ".join(me.qualifications))
     if wanted and have and have < wanted:
         return f"needs {needs['required_degree']}"
     return ""
+
+
+def _role_fits(job: dict, me: Profile) -> bool:
+    title = set(re.findall(r"[a-z]+", job["title"].lower())) - {"senior", "junior", "intern", "and"}
+    return any(len(title & set(re.findall(r"[a-z]+", role.lower()))) >= min(2, len(role.split()))
+               for role in me.target_roles)
 
 
 def score(job: dict, me: Profile, extra_skills: list[str] = ()) -> dict:
@@ -390,9 +409,7 @@ def score(job: dict, me: Profile, extra_skills: list[str] = ()) -> dict:
     if me.work_mode and mode:  # a post that does not say its work mode is not punished for it
         checks.append(_mode(me.work_mode) == mode)
     if me.target_roles:
-        title = set(re.findall(r"[a-z]+", job["title"].lower())) - {"senior", "junior", "intern", "and"}
-        checks.append(any(len(title & set(re.findall(r"[a-z]+", r.lower()))) >= min(2, len(r.split()))
-                          for r in me.target_roles))
+        checks.append(_role_fits(job, me))
     preferences = 15 * sum(checks) / len(checks) if checks else 15
     parts = {"skills": round(skills), "experience": round(experience), "preferences": round(preferences)}
     return {"score": sum(parts.values()), "parts": parts, "have": have, "missing": missing,
@@ -416,6 +433,10 @@ async def find_jobs(
         if not keywords:
             searches += [portal.call(KEYWORD_TOOL, r, top) for r in me.target_roles[:2]]
         searches.insert(0, portal.call(RESUME_TOOL, _resume_text(me), top))
+    # A free search is used for the place or work mode, so jobs that fit the request are found.
+    # Only with a resume, because then the score puts jobs from other fields last.
+    extra = [x for x in [work_mode, *places] if x][: 3 - len(searches)] if me else []
+    searches += [portal.call(KEYWORD_TOOL, x, top) for x in extra]
     if not searches:
         return {"need": "Ask the user for a resume or a job title."}
     results = await asyncio.gather(*searches, return_exceptions=True)
@@ -430,7 +451,7 @@ async def find_jobs(
     if jobs and (places or work_mode):
         # Show only jobs that fit the request. If there are none, show the rest and say so.
         fit = [j for j in jobs if (not places or in_place(j, places))
-               and (not work_mode or _mode(f"{j.get('mode', '')} {j['location']}") in ("", _mode(work_mode)))]
+               and (not work_mode or _mode(f"{j.get('mode', '')} {j['location']}") == _mode(work_mode))]
         asked = {"asked_for": ", ".join(filter(None, [*places, work_mode])), "none_fit_the_place_or_mode": not fit}
         jobs = fit or jobs
     jobs = jobs[:20]
@@ -449,8 +470,9 @@ async def find_jobs(
             hidden.append({"title": job["title"], "reason": reason})
             continue
         job["match"] = score(job, me)
-        if job["match"]["skills_listed"] and not score(job, me, learn)["have"]:
-            hidden.append({"title": job["title"], "reason": "none of its listed skills are on the resume"})
+        # Without a listed skill to compare, the job title must at least be a role the person wants.
+        if not score(job, me, learn)["have"] and (job["match"]["skills_listed"] or not _role_fits(job, me)):
+            hidden.append({"title": job["title"], "reason": "nothing it asks for is on the resume"})
             continue
         if learn:
             job["match"]["score_if_learned"] = score(job, me, learn)["score"]
