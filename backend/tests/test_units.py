@@ -54,6 +54,8 @@ FEE_ASKED = "The mentorship costs 25,000 rupees, right?"
 @pytest.mark.parametrize("reply, asked", [
     ("No, it is ₹1,25,000, not ₹25,000.", FEE_ASKED),
     ("It costs ₹1,25,000 instead of ₹25,000.", FEE_ASKED),
+    ("The mentorship fee of ₹25,000 is not correct. It is ₹1,25,000.", FEE_ASKED),
+    ("The Mentorship isn't ₹25,000. It is ₹1,25,000.", FEE_ASKED),
     ("No, the Mentorship does not cost ₹25,000. It costs ₹1,25,000.", FEE_ASKED),
     ("₹25,000 is not the mentorship fee. It is ₹1,25,000 per participant.", FEE_ASKED),
     ("The Accelerator Standard plan costs ₹20,060 incl. GST, and the Mentorship costs ₹1,25,000.", ""),
@@ -83,6 +85,10 @@ def test_correct_replies_still_pass(reply, asked):
     ("No, the mentorship costs ₹25,000.", FEE_ASKED),
     ("It is not ₹1,25,000. It is ₹25,000.", FEE_ASKED),
     ("Mentorship is not free and costs ₹25,000.", FEE_ASKED),
+    ("The mentorship costs ₹25,000 and is not refundable.", FEE_ASKED),
+    ("The mentorship costs ₹25,000, does not include travel.", FEE_ASKED),
+    ("The mentorship is not refundable at ₹25,000.", FEE_ASKED),
+    ("The mentorship at ₹25,000 is not the cheapest price.", FEE_ASKED),
     ("The Accelerator Standard plan costs ₹20,060 and the Mentorship costs ₹20,060.", ""),
     ("The Placement Support plan costs $25,000.", ""),
     ("The AI FDE Accelerator starts on 18 January 2030.", ""),
@@ -304,10 +310,16 @@ def test_cpp_and_csharp_jobs_are_two_jobs():
 @pytest.mark.parametrize("line", [
     "Asha Verma | AI Engineer", "Asha Verma", "Name: Asha Verma", "Asha Verma - AI Engineer",
     "AI Engineer | Asha Verma", "Asha Verma asha@example.test +91 98765 43210", "Resume - Asha Verma",
-    "ASHA VERMA, B.Tech"])
+    "ASHA VERMA, B.Tech", "Python Developer\nAsha Verma", "Hyderabad, India\nAsha Verma",
+    "Professional Summary\nAsha Verma", "Asha Verma, Kota, Rajasthan"])
 def test_the_name_line_is_removed(line):
     text, found = clean_resume(f"{line}\nSkills: Python\nDeclaration by Asha Verma")
     assert "asha" not in text.lower() and "name" in found and "Skills: Python" in text
+
+
+def test_other_first_lines_are_kept():
+    text, _ = clean_resume("Kota, Rajasthan\nPython Developer\nAsha Verma\nSkills\nMachine Learning")
+    assert text == "Kota, Rajasthan\nPython Developer\n[name]\nSkills\nMachine Learning"
 
 
 def test_the_answer_checker_reads_whole_numbers():

@@ -566,11 +566,12 @@ async def test_nobody_can_confirm_or_change_the_card_of_another_user(api):
 
 async def test_resume_details_can_be_deleted(api):
     chat = await api.chat()
-    api.script()
+    api.script(FIND, "Good fit.")
     await confirm(api, chat)
+    assert last(await api.say(chat, "Find jobs for me"))["payload"]["jobs"]["personal_score"]
     await api.req("DELETE", "/api/profile")
     page = (await api.req("GET", f"/api/conversations/{chat}/messages")).json()["messages"]
-    assert page[1]["payload"] is None and "Machine Learning" not in str(page)
+    assert page[1]["payload"] is None and "jobs" not in page[3]["payload"] and "Machine Learning" not in str(page)
     assert await db.pool.fetchval("select count(*) from profiles") == 0
 
 

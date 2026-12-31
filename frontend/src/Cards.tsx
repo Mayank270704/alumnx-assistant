@@ -104,7 +104,8 @@ export function ResumeCard({ id, data, removed, confirmed, active, onConfirmed, 
   }
 
   async function remove() {
-    if (!window.confirm("Delete your resume details from all your chats? This cannot be undone.")) return;
+    if (!window.confirm("Delete your saved resume, resume cards and job scores? This cannot be undone. "
+      + "Written messages stay. To remove those too, delete the chat.")) return;
     try { await call("DELETE", "/api/profile"); onDeleted(); }
     catch (e) { setError((e as Error).message); }
   }

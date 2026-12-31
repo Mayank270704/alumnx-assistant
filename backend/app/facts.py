@@ -23,13 +23,17 @@ _CLOCK = re.compile(
     r"\b(\d{1,2}(?::\d\d)?)(?:\s*(?:to|-|–)\s*(\d{1,2}(?::\d\d)?))?\s*([ap])\.?m\b", re.I)
 _YEAR = re.compile(r"(?<![\d,.₹$])(20\d\d)(?![\d,]\d|\d)(?!\s*(?:rupees|/-|inr))")
 _DATED = re.compile(rf"(?:\b{_DAY}\s+(?:of\s+)?{_MONTH}|\b{_MONTH}\.?\s+{_DAY})\b,?\s+(20\d\d)\b", re.I)
-# "not ₹25,000", "instead of ₹25,000", and "₹25,000 is not right": the reply denies this number.
+# "not ₹25,000", "instead of ₹25,000", and "₹25,000 is not the fee": the reply denies this number.
+# Only short linking words may stand between, so "not refundable at ₹25,000" is not a denial of the price.
+_LINKING = (r"cost|be|been|priced?|fees?|charged?|for|of|at|on|in|from|by|to|about|a|an|the|your|any|or|run|last|take"
+            r"|start|begin|end|mention|cover|check|confirm|filter|say|state|list|show|jobs?|salary|paying"
+            r"|monthly|payments?|instal?lments?")
 _DENIED_BEFORE = re.compile(
-    r"(?:\b(?:can)?not\b|n['’]t\b|\binstead of|\brather than)(?!\s+(?:only|just|free|cheap)\b)[^,;:.]*$", re.I)
+    rf"(?:\b(?:can)?not|n['’]t|\binstead of|\brather than)(?:\s+(?:{_LINKING}))*\s*$", re.I)
 _DENIED_AFTER = re.compile(
-    r"^\W*(?:\w+\s+){0,3}?"
-    r"(?:(?:is|are|was|does|do|did)\s+not\b|(?:is|are|was|does|do|did)n['’]t\b|is (?:wrong|incorrect))",
-    re.I)
+    r"^\s*(?:is|was)(?:\s+not|n['’]t)\s+(?:correct|right|true|accurate|for\b"
+    r"|(?:the|its|our)\s+(?!\w+est\b|full|final|total|only)(?:\w+\s+){0,3}(?:fee|price|cost|amount|duration|date)\b)"
+    r"|^\s*is (?:wrong|incorrect)\b", re.I)
 # Numbers about the user, not about a course: "with your 3 years of experience".
 _USER_YEARS = re.compile(r"\bexperience\b|\byou(?:'ve| have)? worked\b", re.I)
 _USER_DATES = re.compile(r"\bgraduat|\bpass(?:ed|ing)? out\b|\bpassout\b", re.I)

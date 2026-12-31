@@ -17,7 +17,17 @@ _RESUME_ONLY = [
     ("[address]", re.compile(r"(?im)^.*\baddress\b\s*[:\-].*$|^.*\b[1-9]\d{5}\b\s*$")),
     ("[family]", re.compile(r"(?im)^.*\b(?:father|mother)'?s? name\b.*$")),
 ]
-_HEADINGS = {"resume", "curriculum vitae", "cv", "profile", "summary", "objective", "skills", "name"}
+_HEADINGS = {"resume", "curriculum vitae", "cv", "profile", "summary", "objective", "name", "professional summary",
+             "career summary", "career objective", "personal details", "personal information", "personal profile",
+             "professional profile", "about me", "about", "contact", "contact details"}
+# The name never comes after the start of these.
+_SECTIONS = {"skills", "technical skills", "key skills", "experience", "work experience", "professional experience",
+             "education", "projects", "certifications"}
+_PLACE = re.compile(
+    r"(?:(?:new |navi |greater )?(?:delhi|mumbai|noida)|hyderabad|bengaluru|bangalore|chennai|pune|kolkata|gurugram"
+    r"|gurgaon|ghaziabad|lucknow|kanpur|jaipur|ahmedabad|kochi|indore|bhopal|nagpur|patna|chandigarh|visakhapatnam"
+    r"|coimbatore|telangana|andhra pradesh|karnataka|tamil nadu|kerala|maharashtra|gujarat|rajasthan|haryana|punjab"
+    r"|uttar pradesh|madhya pradesh|west bengal|bihar|odisha|india)", re.I)
 _SEPARATOR = re.compile(r"\s*(?:[|,•·:;/()–—]|\s-\s|\[[^\]]*\]|\t|\s{2,})\s*")
 _JOB_WORD = re.compile(r"\b(?:engineer|developer|analyst|scientist|manager|designer|architect|intern|consultant|student"
                        r"|fresher|tester|administrator|lead|specialist|trainee)\b", re.I)
@@ -38,21 +48,31 @@ def clean_resume(text: str) -> tuple[str, list[str]]:
         text, n = rule.subn(label, text)
         if n:
             found.append(label.strip("[]"))
-    # The first line of a resume is nearly always the person's name, often with a job title: "Asha Verma | AI Engineer".
     lines = text.splitlines()
-    for i, line in enumerate(lines):
-        parts = [p.strip() for p in _SEPARATOR.split(line)]
-        parts = [p for p in parts if p and p.lower() not in _HEADINGS]
-        if not parts:
-            continue
-        names = [p for p in parts if len(p.split()) <= 5 and re.fullmatch(r"(?:[^\W\d_]|[ .'’\-])+", p)]
-        # "AI Engineer | Asha Verma": the part without a job word is the name.
-        name = next((p for p in names if not _JOB_WORD.search(p)), names[0] if names else "")
-        if name:
-            lines[i] = line.replace(name, "[name]", 1)
-            found.append("name")
-            if len(name.split()) > 1 and not _JOB_WORD.search(name):
-                rest = "\n".join(lines[i + 1:])
-                lines[i + 1:] = re.sub(rf"\b{re.escape(name)}(?!\w)", "[name]", rest, flags=re.I).splitlines()
-        break
+    if found_at := _find_name(lines):
+        i, name = found_at
+        found.append("name")
+        lines[i] = lines[i].replace(name, "[name]", 1)
+        if len(name.split()) > 1 and not _JOB_WORD.search(name):
+            rest = "\n".join(lines[i + 1:])
+            lines[i + 1:] = re.sub(rf"\b{re.escape(name)}(?!\w)", "[name]", rest, flags=re.I).splitlines()
     return "\n".join(lines), found
+
+
+def _find_name(lines: list[str]) -> tuple[int, str] | None:
+    """The name is in the first lines, but a job title, a place or a heading can stand above it."""
+    fallback = None  # "Priya Data Analyst": a name and a job title that cannot be told apart
+    for i in [i for i, line in enumerate(lines) if line.strip()][:6]:
+        parts = [p for p in map(str.strip, _SEPARATOR.split(lines[i])) if p]
+        if parts and parts[0].lower() in _SECTIONS:
+            break
+        has_place = any(_PLACE.fullmatch(p) for p in parts)
+        for p in parts:
+            words = len(p.split())
+            if (words > 5 or p.lower() in _HEADINGS or _PLACE.fullmatch(p) or (words == 1 and has_place)
+                    or not re.fullmatch(r"(?:[^\W\d_]|[ .'’\-])+", p)):
+                continue
+            if not _JOB_WORD.search(p):
+                return i, p
+            fallback = fallback or (i, p)
+    return fallback

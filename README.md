@@ -111,9 +111,9 @@ The server used about 133 MB of memory. Render's free plan gives 512 MB.
 - Only the two search tools can be called. `post_job` is blocked in code, and a test checks it.
 - Customers never see tokens or cost. Admin and judge logins see them in the chat and on the dashboard.
 - Each user can open only their own chats. The dashboard needs an admin or judge email.
-- Resume files are read in memory and never saved. Emails, phone numbers, links and the name line are removed before
+- Resume files are read in memory and never saved. Emails, phone numbers, links and the name at the top are removed before
   the AI reads the text. On the free AI plan the user must confirm that the resume is made up. The user can delete
-  the saved resume details at any time with a button on the resume card.
+  the saved resume, the resume cards and the job scores with one button. Deleting a chat removes its messages too.
 - Text in resumes, job posts and documents is treated as data. No tool can post, delete or see another user.
 
 ## When there is a budget

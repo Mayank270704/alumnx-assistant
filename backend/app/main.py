@@ -319,11 +319,14 @@ async def confirm_profile(body: ProfileEdit, user: User = Depends(current_user))
 
 @app.delete("/api/profile")
 async def delete_profile(user: User = Depends(current_user)) -> dict:
-    """Remove the resume details everywhere: the saved profile and the cards in the chats."""
+    """Remove the saved profile, the resume cards, and the job cards that were scored with the resume."""
     await db.pool.execute("delete from profiles where user_id = $1", user.id)
     await db.pool.execute(
         "update messages set payload = null, content = 'You deleted your resume details.' "
         "where user_id = $1 and payload ? 'resume'", user.id)
+    await db.pool.execute(
+        "update messages set payload = payload - 'jobs' "
+        "where user_id = $1 and payload->'jobs'->>'personal_score' = 'true'", user.id)
     return {"deleted": True}
 
 
