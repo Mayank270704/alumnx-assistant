@@ -41,6 +41,7 @@ export function JobCards({ data, onWhatIf }: { data: JobResult; onWhatIf: (skill
 
 function JobCard({ job, learned, onWhatIf }: { job: Job; learned: string; onWhatIf: (skill: string) => void }) {
   const m = job.match;
+  const covers = (m?.learned_covers ?? []).filter((s) => !learned.toLowerCase().includes(s.toLowerCase()));
   return (
     <article className="job">
       <header>
@@ -59,8 +60,7 @@ function JobCard({ job, learned, onWhatIf }: { job: Job; learned: string; onWhat
           {m.missing.slice(0, 6).map((s) => <button key={s} className="chip missing"
             title={`See your score if you learn ${s}`} onClick={() => onWhatIf(s)}>+ {s}</button>)}
         </div>
-        {!!m.learned_covers?.length && m.learned_covers.join(", ") !== learned &&
-          <p className="learn"><b>{learned}</b> also helps with: {m.learned_covers.join(", ")}</p>}
+        {!!covers.length && <p className="learn"><b>{learned}</b> also helps with: {covers.join(", ")}</p>}
         {m.skills_listed === false &&
           <p className="muted">This listing does not show its skills here, so the score is less sure.</p>}
         {m.learn.filter((l) => l.course).map((l) => <p key={l.skill} className="learn">

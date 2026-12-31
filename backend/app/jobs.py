@@ -462,16 +462,20 @@ async def find_jobs(
 ) -> dict:
     """Up to 3 searches. Personal scores are given only when there is a confirmed resume.
     places and work_mode are what the user asked for in this message."""
-    top = 50 if places or work_mode else 20
-    keywords = [k.strip()[:60] for k in keywords if k and k.strip()][: 2 if me else 3]
+    # Without an asked place, the resume's places are searched too. They only raise a score; they hide nothing.
+    near = list(places) or [c for p in (me.preferred_locations if me else [])
+                            if (c := p.split(",")[0].strip()) and c.lower() != "india"]
+    top = 50 if near or work_mode else 20
+    words = 1 if near or work_mode else 2  # with a resume, one of the 3 searches is kept for the place
+    keywords = [k.strip()[:60] for k in keywords if k and k.strip()][: words if me else 3]
     searches = [portal.call(KEYWORD_TOOL, k, top) for k in keywords]
     if me:
         if not keywords:
-            searches += [portal.call(KEYWORD_TOOL, r, top) for r in me.target_roles[:2]]
+            searches += [portal.call(KEYWORD_TOOL, r, top) for r in me.target_roles[:words]]
         searches.insert(0, portal.call(RESUME_TOOL, _resume_text(me), top))
     # A free search is used for the place or work mode, so jobs that fit the request are found.
     # Only with a resume, because then the score puts jobs from other fields last.
-    extra = [x for x in [work_mode, *places] if x][: 3 - len(searches)] if me else []
+    extra = [x for x in [work_mode, *near] if x][: 3 - len(searches)] if me else []
     searches += [portal.call(KEYWORD_TOOL, x, top) for x in extra]
     if not searches:
         return {"need": "Ask the user for a resume or a job title."}

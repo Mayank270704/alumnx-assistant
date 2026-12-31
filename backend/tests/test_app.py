@@ -1,5 +1,6 @@
 """The whole app through its API, with a real PostgreSQL and stand-ins for Gemini and the portal."""
 import asyncio
+import uuid
 
 import pytest
 from google.genai import errors
@@ -261,17 +262,99 @@ async def test_what_the_ai_sees_about_jobs(api):
         seen.append(contents[-1].parts[0].function_response.response)
         return "Here are your jobs."
     chat = await api.chat()
-    search = ("find_jobs", {"locations": ["Pune"], "skills_to_learn": ["Docker"]})
-    api.script(search, look, search, look)
+    api.script(("find_jobs", {"locations": ["Pune"]}), look,
+               ("find_jobs", {"skills_to_learn": ["Docker"]}), look)
     await confirm(api, chat)
     # The button under the resume uses the confirmed details, not a place from an earlier search.
     await api.say(chat, "Find jobs that fit my resume")
-    await api.say(chat, "What if I learn Docker in Pune?")
-    assert "asked_for" not in seen[0] and seen[1]["asked_for"] == "Pune"
-    job = seen[0]["jobs"][0]
+    await api.say(chat, "What if I learn Docker?")
+    assert "asked_for" not in seen[0]
+    job = seen[1]["jobs"][0]
     assert "link" not in job and job["match"]["learned_covers"] == ["Docker"]
     assert job["match"]["taught_by_alumnx"] == {"Docker": "Alpha Course, Week 3"}
     assert job["match"]["no_course_mentioned"] == []
+
+
+async def test_an_invented_job_link_is_removed(api):
+    chat = await api.chat()
+    api.script(FIND, "*AI Engineer* at Test One (https://alumnx.com/jobs/abc123) fits you. "
+                     "See [link](https://alumnx.com/jobs/zzz).")
+    await confirm(api, chat)
+    events = await api.say(chat, "Find jobs for me")
+    assert last(events)["content"] == "*AI Engineer* at Test One fits you. See."
+    assert "abc123" not in str([e for e in events if e["type"] in ("text", "replace")])
+
+
+async def test_a_message_sent_during_a_search_joins_the_same_reply(api):
+    chat = await api.chat()
+    user = await db.pool.fetchval("select user_id from conversations where id = $1", uuid.UUID(chat))
+    seen = []
+
+    async def write(text):
+        await db.pool.execute("insert into messages (conversation_id, user_id, role, content) "
+                              "values ($1, $2, 'user', $3)", uuid.UUID(chat), user, text)
+
+    def look(contents):
+        seen.append(contents)
+        return "Two jobs. *Alpha Course* costs ₹10,000."
+
+    from app.main import app
+    portal = app.state.portal
+
+    class Slow:
+        async def call(self, *a):
+            await write(extra)
+            return await portal.call(*a)
+    app.state.portal = Slow()
+    extra = "And what is the fee of Alpha Course?"
+    api.script(FIND, look)
+    reply = last(await api.say(chat, "AI engineer jobs"))
+    assert extra in seen[0][-1].parts[0].text and "₹10,000" in reply["content"]
+    assert not await db.pool.fetchval("select count(*) from messages where role = 'user' and not answered")
+
+    extra = "no stop"
+    api.script(FIND)
+    reply = last(await api.say(chat, "More AI engineer jobs"))
+    assert reply["content"].startswith("Okay") and not reply["payload"]
+
+
+async def test_a_late_message_sees_the_reply_before_it(api):
+    chat, seen = await api.chat(), []
+    user = await db.pool.fetchval("select user_id from conversations where id = $1", uuid.UUID(chat))
+
+    def first(_):
+        return "Alpha Course teaches agents."
+
+    def look(contents):
+        seen.append(contents)
+        return "Sure."
+    api.script(first, look)
+    await api.say(chat, "What is taught in Alpha Course?")
+    # The second message was written before the first reply was saved, so its id is smaller.
+    await db.pool.execute("insert into messages (id, conversation_id, user_id, role, content) overriding system value "
+                          "values (0, $1, $2, 'user', 'Tell me more')", uuid.UUID(chat), user)
+    await api.req("POST", f"/api/conversations/{chat}/retry", json={})
+    assert [c.parts[0].text for c in seen[0]][1] == "Alpha Course teaches agents."
+
+
+async def test_no_stop_is_not_a_new_search(api):
+    client = api.script()
+    reply = last(await api.say(await api.chat(), "no stop"))
+    assert reply["content"].startswith("Okay") and not client.calls
+
+
+async def test_resume_places_are_searched_but_hide_nothing(api):
+    asked = []
+
+    class Portal:
+        async def call(self, tool, text, top):
+            asked.append((text, top))
+            return []
+    me = Profile(skills=["Python"], experience_years=1, target_roles=["AI Engineer", "Data Engineer"],
+                 preferred_locations=["Hyderabad", "India"])
+    ctx = CallContext(uuid.uuid4())
+    found = await find_jobs(api.llm, Portal(), me, [], ctx)
+    assert asked[1:] == [("AI Engineer", 50), ("Hyderabad", 50)] and "asked_for" not in found
 
 
 async def test_test_scripts_stay_out_of_the_dashboard(api):

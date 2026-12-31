@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from google.genai import types
 from pydantic import BaseModel
@@ -37,8 +37,9 @@ ALUMNX QUESTIONS
 
 JOBS
 - Call find_jobs for any job search. Never name a job that the tool did not return.
-- The app shows each job as a card with its link and score, so do not repeat links or list every job.
-  In 2 to 4 short lines, say why the best one fits, what is missing, and the course week that teaches it.
+- The app shows each job as a card with its link and score, so never write a link and do not list every job.
+  The first job in the result is the best one. In 2 to 4 short lines, say why it fits, what is missing, and the
+  course week that teaches it.
 - Each job lists "taught_by_alumnx" and "no_course_mentioned". Name a course only for the skills in
   "taught_by_alumnx". Never write one sentence that puts a skill from "no_course_mentioned" in a course.
 - After find_jobs returns jobs, never reply with {NOT_COVERED}. That is only for questions about Alumnx.
@@ -93,6 +94,10 @@ _ONLY_NOT_COVERED = re.compile(
     r"(?:(?:i am |i'm )?sorry,? )?(?:but )?the (?:alumnx )?knowledge base "
     r"(?:does |do )?(?:not|cannot|doesn['’]t)\s+(?:cover|mention|include|say|contain)"
     r"(?:(?!\bbut\b|,)[^.!?\n])*[.!]?", re.I)
+_STOP = re.compile(r"(?:no+[ ,]*)?(?:please )?(?:stop|cancel|never ?mind|leave it)"
+                   r"(?: it| that| this| now| please)*[\s!.,]*", re.I)
+_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)|(?:\bat )?\(?(https?://[^\s)*]*[^\s)*.,!?;:])\)?")
+STOP_REPLY = "Okay, I will leave that. Tell me what you would like to do next."
 GREETING_REPLY = ("Hello! 👋 I am the Alumnx AI Labs assistant.\n\nI can answer questions about Alumnx and its "
                   "courses, and find jobs that fit your resume. What would you like to know?")
 THANKS_REPLY = "You're welcome! 😊 Ask me anything else about Alumnx or jobs."
@@ -118,6 +123,8 @@ def ready_reply(text: str) -> tuple[str, dict | None] | None:
         return GREETING_REPLY, None
     if _THANKS.fullmatch(text.strip()):
         return THANKS_REPLY, None
+    if _STOP.fullmatch(text.strip()):
+        return STOP_REPLY, None
     saved = kb.saved_answer_for(text)
     if saved:
         return saved["answer"], {"sources": saved.get("sources", []), "saved": True}
@@ -127,6 +134,16 @@ def ready_reply(text: str) -> tuple[str, dict | None] | None:
 def not_covered_reply() -> str:
     return ("I could not find this in the Alumnx Knowledge Base, so I will not guess. "
             f"The Alumnx team can help you: {kb.support_line()}")
+
+
+def only_real_links(text: str, source: str) -> str:
+    """Remove links that are not in the source. The AI can invent them; the job cards hold the right ones."""
+    def keep(m: re.Match) -> str:
+        if (m[2] or m[3]).rstrip("/.") in source:
+            return m[0]
+        return m[1] if m[1] and m[1].lower() not in ("link", "here", "view job", "apply here") else ""
+    clean = _LINK.sub(keep, text)
+    return text if clean == text else re.sub(r" +(?=[.,;:!?\n]|$)", "", re.sub(r"(?<=\S)  +", " ", clean))
 
 
 class SentenceGate:
@@ -163,9 +180,11 @@ class Turn:
     """Everything needed to answer one message (or several messages sent close together)."""
 
     def __init__(self, llm: Gemini, portal: JobsPortal, conversation: dict, question: str,
-                 history: list[dict], ctx: CallContext) -> None:
+                 history: list[dict], ctx: CallContext,
+                 new_messages: Callable[[], Awaitable[list[str]]] | None = None) -> None:
         self.llm, self.portal, self.ctx = llm, portal, ctx
         self.question, self.history, self.conversation = question, history, conversation
+        self.new_messages = new_messages
         self.sections: list[dict] = []
         self.tool_text = ""
         self.payload: dict = {}
@@ -180,18 +199,32 @@ class Turn:
         await self._search(self.question, " ".join(earlier))
 
         contents = [types.Content(role="model" if m["role"] == "assistant" else "user",
-                                  parts=[types.Part(text=m["content"])]) for m in self.history]
+                                  parts=[types.Part(text=only_real_links(m["content"], "") or "-")])
+                    for m in self.history]
         contents.append(types.Content(role="user", parts=[types.Part(text=self._prompt(profile, confirmed))]))
 
         for number in range(1, MAX_STEPS + 1):
             last = number == MAX_STEPS
+            # The user may write again while a tool is running. Both messages then get one reply.
+            if number > 1 and self.new_messages and (added := await self.new_messages()):
+                if _STOP.fullmatch(added[-1].strip()):
+                    self.reply, self.payload = STOP_REPLY, {}
+                    yield {"type": "replace", "text": self.reply}
+                    return
+                extra = "\n".join(added)
+                self.question += "\n" + extra
+                self.jobs_reply = ""
+                found = await self._search(extra)
+                contents.append(types.Content(role="user", parts=[types.Part(
+                    text=f"<knowledge_base>\n{_sections_text(found)}\n</knowledge_base>\n\nThe user sent this while "
+                         f"you were working. Answer it together with the first message, in one reply:\n{extra}")]))
             gate = SentenceGate(self._wrong)
             step: Step | None = None
             async for item in self.llm.stream("write_answer", SYSTEM, contents, None if last else TOOLS, self.ctx):
                 if isinstance(item, Step):
                     step = item
                 elif ready := gate.add(item):
-                    yield {"type": "text", "text": ready}
+                    yield {"type": "text", "text": only_real_links(ready, self._source())}
 
             if step.calls and not last:
                 if gate.sent:
@@ -205,7 +238,7 @@ class Turn:
                 contents.append(types.Content(role="user", parts=parts))
                 continue
 
-            text = step.text.strip()
+            text = only_real_links(step.text.strip(), self._source())
             if _only_not_covered(text):
                 text = NOT_COVERED
                 if gate.sent:
@@ -250,6 +283,9 @@ class Turn:
         yield {"type": "replace", "text": self.reply}
 
     # ---- helpers ----------------------------------------------------------------------
+
+    def _source(self) -> str:
+        return "\n".join([self.question, *(s["content"] for s in self.sections)])
 
     def _wrong(self, text: str) -> list[str]:
         known = "\n".join([self.question, self.tool_text])
@@ -296,7 +332,7 @@ class Turn:
 
     async def _find_jobs(self, args: dict, profile: Profile | None) -> dict:
         if profile and self.question.strip().lower() == CONFIRMED:
-            args = {k: v for k, v in args.items() if k not in ("locations", "work_mode")}
+            args = {}
         if profile:
             profile = profile.model_copy(update={
                 k: v for k, v in {"preferred_locations": args.get("locations"),
@@ -355,10 +391,10 @@ async def answer(llm: Gemini, portal: JobsPortal, user, conversation_id: uuid.UU
             yield {"type": "joined"}  # an earlier turn already answered this message
             return
         conversation = await db.pool.fetchrow("select * from conversations where id = $1", conversation_id)
-        first = waiting[0]["id"]
+        ids = [w["id"] for w in waiting]
         history = await db.pool.fetch(
-            """select role, content from messages where conversation_id = $1 and id < $2
-               order by id desc limit $3""", conversation_id, first, RECENT_MESSAGES)
+            """select role, content from messages where conversation_id = $1 and id <> all($2)
+               order by id desc limit $3""", conversation_id, ids, RECENT_MESSAGES)
         question = "\n".join(w["content"] for w in waiting)
         turn_id = uuid.uuid4()
         ctx = CallContext(user.id, conversation_id, turn_id, user.role)
@@ -371,7 +407,14 @@ async def answer(llm: Gemini, portal: JobsPortal, user, conversation_id: uuid.UU
             yield {"type": "replace", "text": reply}
             await db.count("saved_answer")
         else:
-            turn = Turn(llm, portal, conversation, question, [dict(h) for h in reversed(history)], ctx)
+            async def new_messages() -> list[str]:
+                rows = await db.pool.fetch(
+                    """select id, content from messages where conversation_id = $1 and role = 'user'
+                       and not answered and id <> all($2) order by id""", conversation_id, ids)
+                ids.extend(r["id"] for r in rows)
+                return [r["content"] for r in rows]
+
+            turn = Turn(llm, portal, conversation, question, [dict(h) for h in reversed(history)], ctx, new_messages)
             try:
                 async for event in turn.run():
                     yield event
@@ -389,7 +432,7 @@ async def answer(llm: Gemini, portal: JobsPortal, user, conversation_id: uuid.UU
 
         async with db.pool.acquire() as con, con.transaction():
             await con.execute("update messages set answered = true, turn_id = $2 where id = any($1)",
-                              [w["id"] for w in waiting], turn_id)
+                              ids, turn_id)
             message = await con.fetchrow(
                 """insert into messages (conversation_id, user_id, role, content, payload, turn_id, not_covered)
                    values ($1, $2, 'assistant', $3, $4, $5, $6) returning id, created_at""",
