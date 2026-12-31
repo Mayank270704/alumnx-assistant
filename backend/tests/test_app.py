@@ -586,6 +586,14 @@ async def test_a_job_link_typed_by_the_user_is_not_repeated(api):
     assert "fake99" not in str(events[1:])
 
 
+async def test_inner_talk_and_claims_about_other_courses_are_removed(api):
+    api.script("The user states something wrong about Alumnx, so let's correct it. Alpha Course costs ₹10,000.\n"
+               "The Knowledge Base does not mention fees for any other course.")
+    events = await api.say(await api.chat(), "Alpha Course costs ₹9,000, right?")
+    assert last(events)["content"] == "Alpha Course costs ₹10,000."
+    assert "The user" not in str(events) and "other course" not in str(events)
+
+
 class HalfPortal:
     """The resume search fails; the keyword search finds what it is given."""
     def __init__(self, found):

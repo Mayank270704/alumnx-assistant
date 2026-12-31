@@ -153,7 +153,8 @@ def wrong_facts(
     aliases: short names of a course. plans: names of price plans; a fee in a sentence that
     names a plan must stand on a line about that plan.
     """
-    courses = sorted({s["course"] for s in sections if s["course"]}, key=len, reverse=True)
+    # Every known course counts: a general section can give the fee of a course whose own section was not found.
+    courses = sorted({s["course"] for s in sections if s["course"]} | set(aliases or {}), key=len, reverse=True)
     allowed_extra = set(find_facts(extra))
     # "Is the fee 30,000?" names an amount without a currency.
     bare = {_amount(n, None) for n in re.findall(r"(?<![\d,.])\d[\d,]{3,}", asked)}

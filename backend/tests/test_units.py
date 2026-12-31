@@ -102,6 +102,16 @@ def test_wrong_replies_are_stopped(reply, asked):
     assert check(reply, asked)
 
 
+def test_a_fee_from_a_general_section_counts_for_a_course_without_its_own_section():
+    fees = {"course": "", "title": "All programs and fees", "content":
+            "- AI FDE Accelerator, Standard plan: ₹20,060\n- Personalised AI Mentorship: ₹1,25,000"}
+
+    def fee(reply):
+        return wrong_facts(reply, [ACC, fees], aliases=SHORT, plans=("Standard", "Placement Support"))
+    assert fee("- AI FDE Accelerator, Standard plan: ₹20,060\n- Personalised AI Mentorship: ₹1,25,000") == []
+    assert fee("Personalised AI Mentorship: ₹20,060") and fee("The AI FDE Accelerator costs ₹1,25,000.")
+
+
 def test_fee_table_is_checked_row_by_row():
     table = {"course": "", "title": "Fees", "content": "| Alpha Course | ₹10,000 |\n| Beta Course | ₹25,000 |"}
     assert wrong_facts("Beta Course is ₹10,000", [table, A | {"content": "x"}, B | {"content": "x"}]) == ["₹10,000"]
