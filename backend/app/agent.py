@@ -40,6 +40,9 @@ JOBS
 - The app shows each job as a card with its link and score, so do not repeat links or list every job.
   In 2 to 4 short lines, say why the best one fits, what is missing, and the course week that teaches it.
 - Mention an Alumnx course for a missing skill only when the tool result names one.
+- With "none_fit_the_place_or_mode": true, first say that no job was found for what the user asked, and that
+  these are from other places.
+- With "skills_listed": false, say that the listing does not show its skills, so the score is less sure.
 - With "personal_score": false, do not say how well a job matches the user. Offer a resume upload.
 - For "what if I learn X", call find_jobs with skills_to_learn.
 
@@ -90,6 +93,17 @@ GREETING_REPLY = ("Hello! 👋 I am the Alumnx AI Labs assistant.\n\nI can answe
                   "courses, and find jobs that fit your resume. What would you like to know?")
 THANKS_REPLY = "You're welcome! 😊 Ask me anything else about Alumnx or jobs."
 JOBS_DOWN = "I cannot reach the Alumnx Jobs portal right now. This does not mean there are no jobs. Please try again."
+
+
+_OFFER = re.compile(
+    r"\W*(?:but |however,? )?(?:i can|i'm here|i am here|let me know|feel free|would you like|do you want|is there"
+    r"|can i help|how can i|please contact|you can contact|for (?:more|other))\b[^\n]*", re.I)
+
+
+def _only_not_covered(text: str) -> bool:
+    """True when nothing is answered: "not covered", with at most an offer to help after it."""
+    first, *rest = [x for x in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if x.strip()] or [""]
+    return bool(_ONLY_NOT_COVERED.fullmatch(first)) and all(_OFFER.fullmatch(x) for x in rest)
 
 
 def ready_reply(text: str) -> tuple[str, dict | None] | None:
@@ -185,7 +199,7 @@ class Turn:
                 continue
 
             text = step.text.strip()
-            if _ONLY_NOT_COVERED.fullmatch(text):
+            if _only_not_covered(text):
                 text = NOT_COVERED
                 if gate.sent:
                     yield {"type": "reset"}
@@ -276,7 +290,9 @@ class Turn:
                                   "work_mode": args.get("work_mode")}.items() if v})
         try:
             result = await find_jobs(self.llm, self.portal, profile, list(args.get("keywords") or []),
-                                     self.ctx, list(args.get("skills_to_learn") or [])[:3])
+                                     self.ctx, list(args.get("skills_to_learn") or [])[:3],
+                                     places=[str(x) for x in args.get("locations") or []][:5],
+                                     work_mode=str(args.get("work_mode") or ""))
         except JobsPortalDown:
             self.payload["jobs_error"] = True
             return {"error": JOBS_DOWN}

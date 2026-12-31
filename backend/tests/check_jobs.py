@@ -36,7 +36,7 @@ async def check(target, link: str) -> str:
             if name not in tools:
                 out.append(f"\n## {name}: MISSING")
                 continue
-            result = await client.call_tool(name, _arguments(tools[name].input_schema, text))
+            result = await client.call_tool(name, _arguments(tools[name].input_schema, text, 20))
             texts = [c.text for c in result.content if getattr(c, "text", None)]
             jobs = [] if result.is_error else parse_jobs(result.structured_content, texts)
             out.append(f"\n## {name}: error={result.is_error}, jobs read by our app={len(jobs)}")

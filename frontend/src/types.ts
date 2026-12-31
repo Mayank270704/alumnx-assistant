@@ -11,7 +11,7 @@ export interface Profile {
 export interface Match {
   score: number; score_if_learned?: number;
   parts: { skills: number; experience: number; preferences: number };
-  have: string[]; missing: string[];
+  have: string[]; missing: string[]; skills_listed?: boolean;
   learn: { skill: string; course: string; week: string }[];
 }
 export interface Job { title: string; company: string; location: string; link: string; match?: Match }

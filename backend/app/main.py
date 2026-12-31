@@ -164,7 +164,8 @@ async def messages(before: int = 0, chat: uuid.UUID = Depends(own_chat),
         "answered": r["answered"], "created_at": r["created_at"].isoformat(),
         # The user sees only their own rating, not what the AI guessed.
         "rating": r["rating"] if r["source"] == "human" else None,
-        "usage": agent.usage_total(by_turn.get(r["turn_id"], [])) if user.is_admin and r["role"] == "assistant" else None,
+        "usage": agent.usage_total(by_turn.get(r["turn_id"], []))
+        if user.is_admin and r["role"] == "assistant" else None,
     } for r in reversed(rows)]
     return {"messages": result, "more": len(rows) == 30,
             "usage": await dashboard.chat_usage(chat) if user.is_admin else None}

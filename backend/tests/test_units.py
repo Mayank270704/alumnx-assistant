@@ -6,8 +6,9 @@ import pytest
 from docx import Document
 
 from app import kb, shield
+from app.agent import _only_not_covered
 from app.facts import find_facts, wrong_facts
-from app.jobs import broken_must_have, merge, parse_jobs, score
+from app.jobs import _arguments, _read_by_code, broken_must_have, in_place, merge, parse_jobs, score
 from app.privacy import clean_message, clean_resume
 from app.resume import BadResume, Profile, extract_text
 
@@ -46,7 +47,8 @@ def job(needs, **kw):
 def test_score_matches_the_example_in_the_design():
     me = Profile(skills=["Python", "SQL", "Excel"], experience_years=2, target_roles=["Data Analyst"],
                  preferred_locations=["Pune"], work_mode="remote")
-    result = score(job({"required_skills": ["Python", "SQL", "Excel", "Docker"], "min_years": 2}), me)
+    result = score(job({"required_skills": ["Python", "SQL", "Excel", "Docker"], "min_years": 2,
+                        "work_mode": "onsite"}), me)
     assert result["parts"] == {"skills": 45, "experience": 25, "preferences": 10}
     assert result["score"] == 80 and result["missing"] == ["Docker"]
 
@@ -69,6 +71,53 @@ def test_portal_replies_in_different_shapes():
         ("AI Engineer", "https://a.test/3"), ("Data Analyst", "https://a.test/4")]
     assert found[0]["company"] == "Test"
     assert parse_jobs(None, ["No jobs found"]) == []
+
+
+PORTAL_KEYWORD = """Here are jobs matching "Python":
+
+1. **AI Agent Engineer**
+   Mode: hybrid | Location: Bengaluru, India | Hyderabad, India | Experience: 5-8 yrs
+   Apply: https://a.test/jobs/1
+
+2. **AI Engineer Intern (Content)**
+   Mode: office | Location: Bengaluru, India | Experience: Fresher
+   Apply: https://a.test/jobs/2"""
+PORTAL_RESUME = """Here are jobs matching your resume's skills and experience:
+
+1. **AI Engineer Intern (Content)** at Example Labs
+   Experience: Fresher | Location: Bengaluru, India | India | Skills: LLMS, Python, Prompt Engineering
+   Apply: https://a.test/jobs/2"""
+
+
+def test_the_real_portal_format():
+    agent, intern = parse_jobs(None, [PORTAL_KEYWORD])
+    assert (agent["title"], agent["location"], agent["experience"], agent["mode"]) == (
+        "AI Agent Engineer", "Bengaluru, India, Hyderabad, India", "5-8 yrs", "hybrid")
+    [full] = parse_jobs(None, [PORTAL_RESUME])
+    assert (full["title"], full["company"], full["location"], full["skills"]) == (
+        "AI Engineer Intern (Content)", "Example Labs", "Bengaluru, India", "LLMS, Python, Prompt Engineering")
+    both = merge([intern, full])  # the same job from both searches: each fills the other's gaps
+    assert len(both) == 1 and (both[0]["company"], both[0]["mode"]) == ("Example Labs", "office")
+    assert _read_by_code(both[0]) == {
+        "required_skills": ["LLMS", "Python", "Prompt Engineering"], "nice_skills": [], "min_years": 0,
+        "required_degree": "", "work_mode": "onsite"}
+    assert _read_by_code(agent)["min_years"] == 5
+    assert in_place(agent, ["Bangalore"]) and in_place(agent, ["Hyderabad, Telangana"])
+    assert not in_place(agent, ["Pune"])
+
+
+def test_portal_inputs_are_filled():
+    schema = {"properties": {"resumeText": {"type": "string"}, "topN": {"type": "number"}},
+              "required": ["resumeText"]}
+    assert _arguments(schema, "x", 20) == {"resumeText": "x", "topN": 20}
+
+
+def test_replies_that_answer_nothing():
+    nothing = "The knowledge base does not mention the refund policy."
+    assert _only_not_covered(nothing)
+    assert _only_not_covered(nothing + " \n\nI can help you with Alumnx courses and finding jobs!")
+    assert not _only_not_covered("The Knowledge Base does not mention Bangalore. Our office is in Hyderabad.")
+    assert not _only_not_covered("The fee is ₹20,060, but the Knowledge Base does not cover EMI.")
 
 
 def test_duplicates_are_removed():

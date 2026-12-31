@@ -36,7 +36,7 @@ class JobsPortal:
         self.target = target or settings.mcp_url  # tests pass an in-memory server
         self.schemas: dict[str, dict] = {}
 
-    async def call(self, tool: str, text: str) -> list[dict]:
+    async def call(self, tool: str, text: str, top: int = 20) -> list[dict]:
         if tool not in ALLOWED_TOOLS:
             raise ToolNotAllowed(tool)
         if not self.target:
@@ -48,7 +48,7 @@ class JobsPortal:
                         listed = await client.list_tools()
                         self.schemas = {
                             t.name: t.input_schema for t in listed.tools if t.name in ALLOWED_TOOLS}
-                    result = await client.call_tool(tool, _arguments(self.schemas.get(tool, {}), text))
+                    result = await client.call_tool(tool, _arguments(self.schemas.get(tool, {}), text, top))
         except ToolNotAllowed:
             raise
         except Exception as e:
@@ -69,9 +69,15 @@ class JobsPortal:
         return {t.name: (t.input_schema if t.name in ALLOWED_TOOLS else "blocked") for t in listed.tools}
 
 
-def _arguments(schema: dict, text: str) -> dict:
-    """Fill the tool's text input, whatever the portal calls it."""
+def _arguments(schema: dict, text: str, top: int = 0) -> dict:
+    """Fill the tool's text input, and how many jobs to return, whatever the portal calls them."""
     props: dict = schema.get("properties") or {}
+    count = next((n for n, p in props.items() if p.get("type") in ("number", "integer")
+                  and re.search(r"top|limit|count|max", n, re.I)), None)
+    return _text_argument(schema, props, text) | ({count: top} if count and top else {})
+
+
+def _text_argument(schema: dict, props: dict, text: str) -> dict:
     names = [n for n, p in props.items() if p.get("type", "string") == "string"]
     required = [n for n in schema.get("required", []) if n in names]
     liked = [n for n in names if re.search(r"resume|keyword|query|text|search|skills", n, re.I)]
@@ -93,6 +99,7 @@ _FIELDS = {
     "description": ("description", "job_description", "jobdescription", "details", "summary", "content"),
     "skills": ("skills", "required_skills", "requiredskills", "tech_stack", "requirements"),
     "experience": ("experience", "experience_required", "min_experience", "years_of_experience"),
+    "mode": ("mode", "work_mode", "workmode", "job_mode"),
 }
 
 
@@ -148,35 +155,64 @@ def parse_jobs(structured, texts: list[str]) -> list[dict]:
     return merge(jobs)
 
 
+_FIELD = re.compile(r"([A-Za-z ]{2,20}):\s*(.+)$")
+
+
+def _fields(line: str) -> dict:
+    """Read "Mode: hybrid | Location: Pune, India | Delhi, India | Experience: 5+ yrs"."""
+    fields, name = {}, ""
+    for part in re.split(r"\s+\|\s+", line):
+        if m := _FIELD.match(part):
+            name = m[1].strip().lower().replace(" ", "_")
+            fields[name] = m[2].strip()
+        elif name and part.strip().lower() not in fields[name].lower():
+            fields[name] += f", {part.strip()}"
+    return fields
+
+
 def _jobs_from_text(text: str) -> list[dict]:
     jobs = []
     for block in re.split(r"\n\s*\n|\n(?=\s*(?:\d+[.)]|#+)\s)", text):
         link = re.search(r"https?://[^\s)>\]\"']+", block)
+        # "1. **AI Engineer** at Example Labs"
+        company = re.match(r"\s*(?:\d+[.)]\s*)?\*\*[^*\n]+\*\*\s+at\s+([^\n]+)", block)
         lines = [re.sub(r"^[\s#*\d.)\-]+|[*_]+", "", x).strip() for x in block.splitlines()]
         lines = [x for x in lines if x and not x.startswith("http")]
         if not link or not lines:
             continue
-        pairs = [m for x in lines if (m := re.match(r"([A-Za-z ]{2,20}):\s*(.+)$", x))]
-        fields = {m[1].lower().replace(" ", "_"): m[2].strip() for m in pairs}
-        title = fields.get("title") or re.sub(r"\[([^\]]+)\]\(.*?\)", r"\1", lines[0])
-        job = _job({**fields, "title": title, "link": link[0].rstrip(".,"), "description": block})
+        fields: dict = {}
+        for x in lines:
+            fields |= _fields(x)
+        title = re.sub(r"\[([^\]]+)\]\(.*?\)", r"\1", lines[0])
+        if company:
+            fields.setdefault("company", company[1].strip())
+            title = title.removesuffix(f" at {re.sub(r'[*_]+', '', company[1]).strip()}")
+        # The list number is left out, so the same post always has the same text.
+        job = _job({**fields, "title": fields.get("title") or title, "link": link[0].rstrip(".,"),
+                    "description": "\n".join(lines)})
         if job:
+            # A listing with only a title and fields can be read by code, with no AI call.
+            job["only_fields"] = all(_FIELD.match(x) for x in lines[1:])
             jobs.append(job)
     return jobs
 
 
 def merge(jobs: list[dict]) -> list[dict]:
-    """Remove duplicates by link, and by same title, company and place."""
-    seen, result = set(), []
+    """Remove duplicates by link, and by same title, company and place. Copies fill each other's gaps."""
+    seen: dict[str, dict] = {}
+    result = []
     for job in jobs:
         link = job["link"].split("?utm")[0].rstrip("/").lower()
         same = "|".join(re.sub(r"\W+", "", job[f].lower()) for f in ("title", "company", "location"))
         # Without a company name the title alone is too weak to call two jobs the same.
         keys = {link, same} if job["company"] else {link}
-        if keys & seen:
-            continue
-        seen |= keys
-        result.append(job)
+        first = next((seen[k] for k in keys if k in seen), None)
+        if first is None:
+            result.append(first := dict(job))
+        else:
+            for f in ("company", "location", "skills", "experience", "mode"):
+                first[f] = first.get(f) or job.get(f, "")
+        seen |= dict.fromkeys(keys, first)
     return result
 
 
@@ -205,12 +241,47 @@ def _hash(job: dict) -> str:
     return hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest()
 
 
+def _years(text: str) -> float:
+    """"Fresher" is 0, "0-3 yrs" is 0, "5+ yrs" is 5, "6 months" is 0.5."""
+    number = re.search(r"\d+(?:\.\d+)?", text)
+    if not number or re.search(r"fresher", text, re.I):
+        return 0
+    return round(float(number[0]) / 12, 1) if re.search(r"month", text, re.I) else float(number[0])
+
+
+def _mode(text: str) -> str:
+    found = re.search(r"remote|hybrid|on-?\s?site|office", text, re.I)
+    return "" if not found else found[0].lower() if found[0].lower() in ("remote", "hybrid") else "onsite"
+
+
+def _read_by_code(job: dict) -> dict:
+    return Requirements(
+        number=0, required_skills=list(filter(None, map(str.strip, job["skills"].split(",")))),
+        min_years=_years(job["experience"]), work_mode=_mode(job["mode"])).model_dump(exclude={"number"})
+
+
+async def _save_requirements(job: dict, content_hash: str, needs: dict) -> None:
+    await db.pool.execute(
+        """insert into job_requirements (listing_id, content_hash, requirements)
+           values ($1, $2, $3) on conflict do nothing""", job["id"], content_hash, needs)
+
+
 async def add_requirements(llm: Gemini, jobs: list[dict], ctx: CallContext) -> None:
     hashes = {j["id"]: _hash(j) for j in jobs}
     rows = await db.pool.fetch(
         "select listing_id, content_hash, requirements from job_requirements where listing_id = any($1)",
         list(hashes))
     known = {r["listing_id"]: r["requirements"] for r in rows if hashes[r["listing_id"]] == r["content_hash"]}
+    # The keyword search does not list skills. Use them if an earlier resume search showed the same post.
+    skills = {r["listing_id"]: r["requirements"]["required_skills"] for r in rows
+              if r["requirements"]["required_skills"]}
+    for job in jobs:
+        if job["id"] in known or not job.get("only_fields"):
+            continue
+        needs = _read_by_code(job)
+        if needs["required_skills"]:
+            await _save_requirements(job, hashes[job["id"]], needs)
+        known[job["id"]] = needs | {"required_skills": needs["required_skills"] or skills.get(job["id"], [])}
     new = [j for j in jobs if j["id"] not in known]
     if new:
         text = "\n\n".join(
@@ -222,10 +293,7 @@ async def add_requirements(llm: Gemini, jobs: list[dict], ctx: CallContext) -> N
             if i not in by_number:
                 continue  # not saved, so the next search tries this post again
             known[job["id"]] = by_number[i].model_dump(exclude={"number"})
-            await db.pool.execute(
-                """insert into job_requirements (listing_id, content_hash, requirements)
-                   values ($1, $2, $3) on conflict do nothing""",
-                job["id"], hashes[job["id"]], known[job["id"]])
+            await _save_requirements(job, hashes[job["id"]], known[job["id"]])
     for job in jobs:
         job["needs"] = known.get(job["id"]) or Requirements(number=0).model_dump(exclude={"number"})
 
@@ -266,6 +334,23 @@ def _degree_level(text: str) -> int:
                default=0)
 
 
+_CITY = {"bangalore": "bengaluru", "gurgaon": "gurugram", "bombay": "mumbai", "madras": "chennai",
+         "calcutta": "kolkata", "new delhi": "delhi"}
+
+
+def _place(text: str) -> str:
+    text = text.lower()
+    for old, new in _CITY.items():
+        text = text.replace(old, new)
+    return text
+
+
+def in_place(job: dict, places: list[str]) -> bool:
+    """"Hyderabad, Telangana" fits "Hyderabad, India", and Bangalore is Bengaluru."""
+    where = _place(f"{job['location']} {job.get('mode', '')}")
+    return any((city := _place(p).split(",")[0].strip()) and city in where for p in places)
+
+
 def broken_must_have(job: dict, me: Profile) -> str:
     """The reason a job cannot fit, or an empty string."""
     needs = job["needs"]
@@ -290,7 +375,8 @@ def score(job: dict, me: Profile, extra_skills: list[str] = ()) -> dict:
         bonus = 10 * sum(_has(s, mine) for s in nice) / len(nice) if nice else 0
         skills = min(60, 60 * len(have) / len(required) + bonus)
     else:
-        words = {skill_key(w) for w in re.findall(r"[\w+#.]+", f"{job['title']} {job['description']}")}
+        found = re.findall(r"[\w+#.]+", f"{job['title']} {job['description']}")
+        words = {skill_key(w) for w in [*found, *map(" ".join, zip(found, found[1:], strict=False))]}
         have = [s for s in me.skills if skill_key(s) in words]
         skills = min(60, 15 * len(have))
 
@@ -298,18 +384,19 @@ def score(job: dict, me: Profile, extra_skills: list[str] = ()) -> dict:
     experience = 25 if years <= me.experience_years else 25 * me.experience_years / years
 
     checks = []  # only preferences the user really has
-    place = f"{job['location']} {needs['work_mode']}".lower()
+    mode = needs["work_mode"] or _mode(f"{job.get('mode', '')} {job['location']}")
     if me.preferred_locations:
-        checks.append("remote" in place or any(c.lower() in place for c in me.preferred_locations))
-    if me.work_mode:
-        checks.append(me.work_mode.lower() in place)
+        checks.append(mode == "remote" or in_place(job, me.preferred_locations))
+    if me.work_mode and mode:  # a post that does not say its work mode is not punished for it
+        checks.append(_mode(me.work_mode) == mode)
     if me.target_roles:
         title = set(re.findall(r"[a-z]+", job["title"].lower())) - {"senior", "junior", "intern", "and"}
         checks.append(any(len(title & set(re.findall(r"[a-z]+", r.lower()))) >= min(2, len(r.split()))
                           for r in me.target_roles))
     preferences = 15 * sum(checks) / len(checks) if checks else 15
     parts = {"skills": round(skills), "experience": round(experience), "preferences": round(preferences)}
-    return {"score": sum(parts.values()), "parts": parts, "have": have, "missing": missing}
+    return {"score": sum(parts.values()), "parts": parts, "have": have, "missing": missing,
+            "skills_listed": bool(required)}
 
 
 # ---- the tool itself -------------------------------------------------------------------
@@ -318,14 +405,17 @@ def score(job: dict, me: Profile, extra_skills: list[str] = ()) -> dict:
 async def find_jobs(
     llm: Gemini, portal: JobsPortal, me: Profile | None, keywords: list[str],
     ctx: CallContext, learn: list[str] = (), limit: int = 5,
+    places: list[str] = (), work_mode: str = "",
 ) -> dict:
-    """Up to 3 searches. Personal scores are given only when there is a confirmed resume."""
+    """Up to 3 searches. Personal scores are given only when there is a confirmed resume.
+    places and work_mode are what the user asked for in this message."""
+    top = 50 if places or work_mode else 20
     keywords = [k.strip()[:60] for k in keywords if k and k.strip()][: 2 if me else 3]
-    searches = [portal.call(KEYWORD_TOOL, k) for k in keywords]
+    searches = [portal.call(KEYWORD_TOOL, k, top) for k in keywords]
     if me:
         if not keywords:
-            searches += [portal.call(KEYWORD_TOOL, r) for r in me.target_roles[:2]]
-        searches.insert(0, portal.call(RESUME_TOOL, _resume_text(me)))
+            searches += [portal.call(KEYWORD_TOOL, r, top) for r in me.target_roles[:2]]
+        searches.insert(0, portal.call(RESUME_TOOL, _resume_text(me), top))
     if not searches:
         return {"need": "Ask the user for a resume or a job title."}
     results = await asyncio.gather(*searches, return_exceptions=True)
@@ -335,8 +425,17 @@ async def find_jobs(
     found = sum(len(r) for r in good)
     # Take turns between the searches, so one long list does not push out the others.
     longest = max((len(r) for r in good), default=0)
-    jobs = merge([r[i] for i in range(longest) for r in good if i < len(r)])[:15]
-    info = {"found": found, "unique": len(jobs), "searches": len(good), "failed_searches": len(results) - len(good)}
+    jobs = merge([r[i] for i in range(longest) for r in good if i < len(r)])
+    asked = {}
+    if jobs and (places or work_mode):
+        # Show only jobs that fit the request. If there are none, show the rest and say so.
+        fit = [j for j in jobs if (not places or in_place(j, places))
+               and (not work_mode or _mode(f"{j.get('mode', '')} {j['location']}") in ("", _mode(work_mode)))]
+        asked = {"asked_for": ", ".join(filter(None, [*places, work_mode])), "none_fit_the_place_or_mode": not fit}
+        jobs = fit or jobs
+    jobs = jobs[:20]
+    info = asked | {"found": found, "unique": len(jobs), "searches": len(good),
+                    "failed_searches": len(results) - len(good)}
     if not jobs:
         return {"jobs": [], **info}
     if not me:
@@ -350,6 +449,9 @@ async def find_jobs(
             hidden.append({"title": job["title"], "reason": reason})
             continue
         job["match"] = score(job, me)
+        if job["match"]["skills_listed"] and not score(job, me, learn)["have"]:
+            hidden.append({"title": job["title"], "reason": "none of its listed skills are on the resume"})
+            continue
         if learn:
             job["match"]["score_if_learned"] = score(job, me, learn)["score"]
         kept.append(job)

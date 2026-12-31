@@ -3,6 +3,7 @@ import asyncio
 
 import pytest
 from google.genai import errors
+from mcp.server.mcpserver import MCPServer
 
 from app import db, insight, kb
 from app.config import settings
@@ -10,7 +11,7 @@ from app.jobs import JobsPortal, ToolNotAllowed
 
 from .conftest import last
 from .fakes import fake_portal
-from .test_units import LONG, docx_bytes
+from .test_units import LONG, PORTAL_KEYWORD, PORTAL_RESUME, docx_bytes
 
 FIND = ("find_jobs", {"keywords": ["AI Engineer"]})
 
@@ -171,6 +172,44 @@ async def test_job_title_only_gives_no_personal_score(api):
     jobs = last(await api.say(await api.chat(), "AI engineer jobs"))["payload"]["jobs"]
     assert jobs["personal_score"] is False and "match" not in jobs["jobs"][0]
     assert {kind for kind, _ in api.portal_log} == {"keyword"}
+
+
+async def test_real_portal_format_needs_no_ai_to_read_posts(api):
+    from app.main import app
+    server = MCPServer("text portal")
+
+    @server.tool()
+    def search_jobs_by_keyword(keyword: str, topN: float = 10) -> str:
+        return PORTAL_KEYWORD
+
+    @server.tool()
+    def search_jobs_by_resume(resumeText: str, topN: float = 10) -> str:
+        return PORTAL_RESUME
+
+    app.state.portal = JobsPortal(server)
+    await api.login("judge@example.test")
+    chat = await api.chat()
+    find = ("find_jobs", {"keywords": ["AI"], "locations": ["Hyderabad"]})
+    api.script(FIND, "Good fit.", find, "None for you there.")
+    await confirm(api, chat)
+    reply = last(await api.say(chat, "Find jobs"))
+    jobs = reply["payload"]["jobs"]
+    assert [j["company"] for j in jobs["jobs"]] == ["Example Labs"]
+    assert jobs["jobs"][0]["match"]["have"] == ["Python"]
+    assert jobs["hidden"] == [{"title": "AI Agent Engineer", "reason": "needs 5+ years of experience"}]
+    assert "job_requirements" not in [s["stage"] for s in reply["usage"]["stages"]]
+
+
+async def test_only_the_asked_place_is_shown(api):
+    api.script(("find_jobs", {"keywords": ["AI Data Lead"], "locations": ["Hyderabad"]}), "One in Hyderabad.",
+               ("find_jobs", {"keywords": ["AI Data Lead"], "locations": ["Chennai"]}), "None in Chennai.")
+    chat = await api.chat()
+    jobs = last(await api.say(chat, "jobs in Hyderabad"))["payload"]["jobs"]["jobs"]
+    assert [j["location"] for j in jobs] == ["Hyderabad"]
+    jobs = last(await api.say(chat, "jobs in Chennai"))["payload"]["jobs"]["jobs"]
+    assert len(jobs) == 3
+    told = api.llm.client.calls[-1][1][-1].parts[0].function_response.response
+    assert told["none_fit_the_place_or_mode"] is True
 
 
 async def test_what_if_i_learn_docker(api):

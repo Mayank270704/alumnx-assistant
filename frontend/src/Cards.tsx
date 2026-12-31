@@ -52,6 +52,8 @@ function JobCard({ job, onWhatIf }: { job: Job; onWhatIf: (skill: string) => voi
           {m.missing.slice(0, 6).map((s) => <button key={s} className="chip missing"
             title={`See your score if you learn ${s}`} onClick={() => onWhatIf(s)}>+ {s}</button>)}
         </div>
+        {m.skills_listed === false &&
+          <p className="muted">This listing does not show its skills here, so the score is less sure.</p>}
         {m.learn.map((l) => <p key={l.skill} className="learn">{l.course
           ? <><b>{l.skill}</b>: taught in {l.course}{l.week && `, ${l.week}`}</>
           : <span className="muted">{l.skill}: the Knowledge Base does not mention a course for this.</span>}</p>)}
