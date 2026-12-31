@@ -9,6 +9,7 @@ const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: "numeri
 
 export default function Chat({ config, admin, onLeave }: { config: Config; admin: boolean; onLeave: () => void }) {
   const [chats, setChats] = useState<ChatRow[]>([]);
+  const [moreChats, setMoreChats] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [more, setMore] = useState(false);
@@ -23,7 +24,12 @@ export default function Chat({ config, admin, onLeave }: { config: Config; admin
   const current = useRef<string | null>(null);
   const running = useRef(0);
 
-  const loadChats = () => call<ChatRow[]>("GET", "/api/conversations").then(setChats, () => {});
+  // Newest 30 first. Older ones that were opened before stay in the list.
+  const loadChats = (before = "") => call<ChatRow[]>("GET", `/api/conversations?before=${encodeURIComponent(before)}`).then((rows) => {
+    const isNew = (c: ChatRow) => !rows.some((r) => r.id === c.id);
+    setChats((old) => (before ? [...old.filter(isNew), ...rows] : [...rows, ...old.filter(isNew)]));
+    setMoreChats((had) => (before || !chats.length ? rows.length === 30 : had));
+  }, () => {});
   useEffect(() => { void loadChats(); }, []);
   useLayoutEffect(() => { bottom.current?.scrollIntoView({ block: "end" }); }, [messages.at(-1)?.id, live, error]);
 
@@ -118,6 +124,7 @@ export default function Chat({ config, admin, onLeave }: { config: Config; admin
   async function remove(id: string) {
     if (!confirm("Delete this chat? This cannot be undone.")) return;
     await call("DELETE", `/api/conversations/${id}`);
+    setChats((old) => old.filter((c) => c.id !== id));
     if (open === id) newChat();
     void loadChats();
   }
@@ -135,6 +142,7 @@ export default function Chat({ config, admin, onLeave }: { config: Config; admin
             <button onClick={() => openChat(c.id)}><strong>{c.title}</strong><span>{c.last.replace(/\*/g, "")}</span></button>
             <button className="icon" aria-label={`Delete ${c.title}`} title="Delete" onClick={() => remove(c.id)}>🗑</button>
           </div>)}
+          {moreChats && <button className="secondary older" onClick={() => loadChats(chats.at(-1)!.at)}>Show older chats</button>}
           {!chats.length && <p className="muted pad">Your chats will be saved here.</p>}
         </nav>
         <footer>{admin && <a href="#dashboard">📊 Dashboard</a>}<button onClick={onLeave}>Log out</button></footer>
@@ -165,8 +173,11 @@ export default function Chat({ config, admin, onLeave }: { config: Config; admin
               <div className={`bubble ${m.role}`}>
                 <Rich text={m.content} />
                 {m.payload?.jobs && <JobCards data={m.payload.jobs} onWhatIf={(s) => send(`What if I learn ${s}?`)} />}
-                {m.payload?.resume && <ResumeCard data={m.payload.resume} removed={m.payload.removed ?? []}
-                  active={m.id === newestResume} onConfirmed={() => send("Find jobs that fit my resume")} />}
+                {m.payload?.resume && <ResumeCard id={m.id} data={m.payload.resume} confirmed={!!m.payload.confirmed} removed={m.payload.removed ?? []}
+                  active={m.id === newestResume} onDeleted={() => openChat(open!)} onConfirmed={(resume) => {
+                    setMessages((all) => all.map((x) => (x.id === m.id ? { ...x, payload: { ...x.payload, resume, confirmed: true } } : x)));
+                    void send("Find jobs that fit my resume");
+                  }} />}
                 <time>{clock(m.created_at)}{m.role === "user" && <span className="ticks"> ✓✓</span>}</time>
               </div>
               {m.role === "assistant" && <div className="under">

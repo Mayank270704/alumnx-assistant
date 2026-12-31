@@ -7,6 +7,11 @@ A WhatsApp-style web assistant for Alumnx AI Labs. It does three jobs in one cha
    and shows which Alumnx course week teaches a missing skill.
 3. **Shows the team** what people ask, how they feel, and what each answer costs, on an admin dashboard.
 
+## For evaluators
+
+Please log in with the **test login** from the submission form, not with Google. A Google account is a normal customer:
+it can chat and find jobs. The test login also shows the tokens and cost of each reply, and opens the dashboard.
+
 ## How it works
 
 ```
@@ -36,6 +41,8 @@ After 10 quiet minutes: one AI call per chat -> question types + sentiment -> da
 - **Scores come from code, not from the AI.** Skills 60, experience 25, preferences 15. The same input always gives
   the same score, so it can be explained and tested.
 - **Wrong facts are stopped by code.** If a reply gives a fee that belongs to another course, the user never sees it.
+  A number that only the user said can be denied, but never confirmed. After repeated mistakes the user gets the line
+  from the document instead.
 - **A human rating always wins.** The AI only judges replies that the user did not rate, and the two are stored and
   shown separately as "Human Provided" and "AI Evaluated".
 
@@ -64,7 +71,8 @@ Open http://localhost:5173 and log in with any email. `admin@example.test` can a
 ## Put it online for free
 
 1. **Supabase:** create a project. Copy the session pooler connection string, the project URL and the publishable key.
-   Under Authentication, add a user with a password for the judges, and turn on Google login.
+   Under Authentication, add 2 or 3 users with a password for the judges, so that they do not share chats and a resume.
+   List them in `JUDGE_EMAILS`, separated by commas. Turn on Google login.
 2. **Google AI Studio:** create an API key, and note the free limits it shows for the model.
 3. **Alumnx Jobs:** copy your personal MCP link from https://alumnx.com/jobs.
 4. **Render:** choose New > Blueprint and select this repository. Render asks for each secret value listed in
@@ -104,7 +112,8 @@ The server used about 133 MB of memory. Render's free plan gives 512 MB.
 - Customers never see tokens or cost. Admin and judge logins see them in the chat and on the dashboard.
 - Each user can open only their own chats. The dashboard needs an admin or judge email.
 - Resume files are read in memory and never saved. Emails, phone numbers, links and the name line are removed before
-  the AI reads the text. On the free AI plan the user must confirm that the resume is made up.
+  the AI reads the text. On the free AI plan the user must confirm that the resume is made up. The user can delete
+  the saved resume details at any time with a button on the resume card.
 - Text in resumes, job posts and documents is treated as data. No tool can post, delete or see another user.
 
 ## When there is a budget

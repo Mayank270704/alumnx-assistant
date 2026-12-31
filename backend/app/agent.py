@@ -50,6 +50,8 @@ JOBS
   scores. Offer a resume upload.
 - For "what if I learn X", call find_jobs with skills_to_learn, and keep the place of the last job search.
   Then say which score goes up, from "score" to "score_if_learned". "learned_covers" is what X helps with there.
+  Here the first job is the one that X helps most. The best match today is "best_now".
+- With "failed_searches" above 0, say that a part of the portal did not answer, so there may be more jobs.
 
 ALWAYS
 - For other subjects, say in one line that you help with Alumnx and jobs.
@@ -189,13 +191,19 @@ class Turn:
         self.tool_text = ""
         self.payload: dict = {}
         self.searches = 0
+        self.new_resume = False  # uploaded in this chat, but not confirmed yet
         self.not_covered = False
         self.jobs_reply = ""  # set after a job search: what to say if the AI's own words cannot be used
         self.reply = ""
+        self.profile: Profile | None = None
 
     async def run(self) -> AsyncIterator[dict]:
         profile, confirmed = await get_profile(self.ctx.user_id)
+        self.profile = profile
         earlier = [m["content"] for m in self.history if m["role"] == "user"][-1:]
+        self.new_resume = bool(await db.pool.fetchval(
+            """select not payload ? 'confirmed' from messages where conversation_id = $1 and payload ? 'resume'
+               order by id desc limit 1""", self.ctx.conversation_id))
         await self._search(self.question, " ".join(earlier))
 
         contents = [types.Content(role="model" if m["role"] == "assistant" else "user",
@@ -263,7 +271,7 @@ class Turn:
                     return
                 text = leftover
 
-            wrong = self._wrong(text)
+            wrong = failed = self._wrong(text)
             if not wrong:
                 self.reply = text
                 yield {"type": "replace", "text": text}
@@ -277,20 +285,30 @@ class Turn:
                 text=f"These details do not match the sections for that course: {', '.join(wrong)}. "
                      "Write the answer again using only what the sections say.")])]
 
-        # Every step was used and the facts still do not match: an honest reply beats a wrong one.
-        self.not_covered = not self.jobs_reply
-        self.reply = self.jobs_reply or not_covered_reply()
+        # Every step was used and the facts still do not match: show the document's own lines.
+        self.reply = self.jobs_reply or self._document_lines(failed)
+        self.not_covered = not self.reply
+        self.reply = self.reply or not_covered_reply()
         yield {"type": "replace", "text": self.reply}
 
     # ---- helpers ----------------------------------------------------------------------
 
     def _source(self) -> str:
-        return "\n".join([self.question, *(s["content"] for s in self.sections)])
+        """Where links may come from. A link typed by the user is not a source."""
+        return "\n".join(s["content"] for s in self.sections)
 
     def _wrong(self, text: str) -> list[str]:
-        known = "\n".join([self.question, self.tool_text])
-        return facts.wrong_facts(text, self.sections, extra=known, topic=self.question,
-                                 aliases=kb.aliases, plans=tuple(kb.plans))
+        me = [m["content"] for m in self.history if m["role"] == "user"]
+        me += [self.profile.model_dump_json()] if self.profile else []
+        return facts.wrong_facts(text, self.sections, extra=self.tool_text, topic=self.question,
+                                 aliases=kb.aliases, plans=tuple(kb.plans), asked=self.question,
+                                 document=kb.document, me="\n".join(me))
+
+    def _document_lines(self, wrong: list[str]) -> str:
+        kinds = {key.split()[0] for words in wrong for key in facts.find_facts(words)} or {"date"}
+        names = sorted({s["course"] for s in self.sections if s["course"]})
+        lines = facts.lines_with(kinds, self.sections, facts.courses_in(self.question, names, kb.aliases))
+        return "This is what the Alumnx document says:\n" + "\n".join(f"- {x}" for x in lines) if lines else ""
 
     def _prompt(self, profile: Profile | None, confirmed: bool) -> str:
         parts = []
@@ -298,6 +316,9 @@ class Turn:
             parts.append(f"<earlier_chat_summary>\n{self.conversation['summary']}\n</earlier_chat_summary>")
         if profile and confirmed:
             parts.append(f"<confirmed_resume>\n{profile.model_dump_json()}\n</confirmed_resume>")
+            if self.new_resume:
+                parts.append("The user uploaded a newer resume in this chat but has not confirmed it. Job searches "
+                             "still use the confirmed one above. Say this if they ask for jobs.")
         elif profile:
             parts.append("The user uploaded a resume but has not confirmed the details yet.")
         else:
@@ -337,6 +358,9 @@ class Turn:
             profile = profile.model_copy(update={
                 k: v for k, v in {"preferred_locations": args.get("locations"),
                                   "work_mode": args.get("work_mode")}.items() if v})
+        # The cards must belong to the last search, also when it finds nothing.
+        self.payload.pop("jobs", None)
+        self.payload.pop("jobs_error", None)
         try:
             result = await find_jobs(self.llm, self.portal, profile, list(args.get("keywords") or []),
                                      self.ctx, list(args.get("skills_to_learn") or [])[:3],
@@ -420,15 +444,23 @@ async def answer(llm: Gemini, portal: JobsPortal, user, conversation_id: uuid.UU
                     yield event
             except QuotaReached:
                 await db.count("quota_reached")
-                yield {"type": "error", "retry": False, "text":
-                       "Today's free AI limit is used up. The ready questions still work, and I will be back tomorrow."}
-                return
+                # An older message may still wait for the AI. A ready question after it can be answered now.
+                ready = ready_reply(waiting[-1]["content"]) if len(waiting) > 1 else None
+                if not ready:
+                    yield {"type": "error", "retry": False, "text": "Today's free AI limit is used up. "
+                           "The ready questions still work, and I will be back tomorrow."}
+                    return
             except AIBusy:
                 yield {"type": "error", "retry": True,
                        "text": "The AI service is busy right now. Your message is saved. Please try again."}
                 return
-            reply, not_covered = turn.reply, turn.not_covered
-            payload = turn.payload or None
+            if ready:
+                ids, (reply, payload) = [waiting[-1]["id"]], ready
+                yield {"type": "replace", "text": reply}
+                await db.count("saved_answer")
+            else:
+                reply, not_covered = turn.reply, turn.not_covered
+                payload = turn.payload or None
 
         async with db.pool.acquire() as con, con.transaction():
             await con.execute("update messages set answered = true, turn_id = $2 where id = any($1)",

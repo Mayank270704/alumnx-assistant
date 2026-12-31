@@ -61,6 +61,8 @@ function JobCard({ job, learned, onWhatIf }: { job: Job; learned: string; onWhat
             title={`See your score if you learn ${s}`} onClick={() => onWhatIf(s)}>+ {s}</button>)}
         </div>
         {!!covers.length && <p className="learn"><b>{learned}</b> also helps with: {covers.join(", ")}</p>}
+        {m.max_years !== undefined &&
+          <p className="muted">This job asks for at most {m.max_years} {m.max_years === 1 ? "year" : "years"} of experience, and you have more.</p>}
         {m.skills_listed === false &&
           <p className="muted">This listing does not show its skills here, so the score is less sure.</p>}
         {m.learn.filter((l) => l.course).map((l) => <p key={l.skill} className="learn">
@@ -77,26 +79,34 @@ const LISTS: [keyof Profile, string][] = [
   ["skills", "Skills"], ["qualifications", "Qualifications"], ["experience", "Experience"],
   ["target_roles", "Roles you want"], ["preferred_locations", "Places you prefer"]];
 
-export function ResumeCard({ data, removed, active, onConfirmed }:
-  { data: Profile; removed: string[]; active: boolean; onConfirmed: () => void }) {
+export function ResumeCard({ id, data, removed, confirmed, active, onConfirmed, onDeleted }:
+  { id: number; data: Profile; removed: string[]; confirmed: boolean; active: boolean;
+    onConfirmed: (saved: Profile) => void; onDeleted: () => void }) {
   const [lists, setLists] = useState(() => Object.fromEntries(LISTS.map(([k]) => [k,
     (data[k] as string[]).join(k === "experience" ? "\n" : ", ")])));
   const [years, setYears] = useState(String(data.experience_years));
   const [mode, setMode] = useState(data.work_mode);
-  const [state, setState] = useState<"edit" | "saving" | "done">("edit");
+  const [state, setState] = useState<"edit" | "saving" | "done">(confirmed ? "done" : "edit");
   const [error, setError] = useState("");
 
   async function confirm() {
     setState("saving");
     const split = (k: string) => lists[k].split(k === "experience" ? "\n" : /[,\n]/).map((s) => s.trim()).filter(Boolean);
     try {
-      await call("PUT", "/api/profile", {
+      const { resume } = await call<{ resume: Profile }>("PUT", "/api/profile", {
+        message_id: id,
         ...Object.fromEntries(LISTS.map(([k]) => [k, split(k)])),
         experience_years: Math.min(60, Math.max(0, Number(years) || 0)), work_mode: mode,
       });
       setState("done");
-      onConfirmed();
+      onConfirmed(resume);
     } catch (e) { setError((e as Error).message); setState("edit"); }
+  }
+
+  async function remove() {
+    if (!window.confirm("Delete your resume details from all your chats? This cannot be undone.")) return;
+    try { await call("DELETE", "/api/profile"); onDeleted(); }
+    catch (e) { setError((e as Error).message); }
   }
 
   const locked = !active || state !== "edit";
@@ -116,6 +126,9 @@ export function ResumeCard({ data, removed, active, onConfirmed }:
       {error && <p className="error">{error}</p>}
       {active && <button className="primary" disabled={locked} onClick={confirm}>
         {state === "done" ? "✓ Confirmed" : "These details are correct. Find jobs"}</button>}
+      <div className="links">
+        {active && state === "done" && <button onClick={() => setState("edit")}>Change details</button>}
+        <button onClick={remove}>Delete my resume details</button></div>
     </div>
   );
 }
@@ -123,12 +136,12 @@ export function ResumeCard({ data, removed, active, onConfirmed }:
 const FACES: [Rating, string, string][] = [
   ["happy", "😊", "Happy"], ["neutral", "😐", "Neutral"], ["not_happy", "🙁", "Not happy"]];
 
-export function Feedback({ message, onRated }: { message: Message; onRated: (r: Rating) => void }) {
+export function Feedback({ message, onRated }: { message: Message; onRated: (r: Rating | null) => void }) {
   async function rate(rating: Rating) {
     const before = message.rating;
     onRated(rating);
     try { await call("POST", `/api/messages/${message.id}/rating`, { rating }); }
-    catch { if (before) onRated(before); }
+    catch { onRated(before ?? null); } // not saved, so it must not look saved
   }
   return <div className="rate" role="group" aria-label="Rate this reply">
     {FACES.map(([value, face, label]) => <button key={value} aria-pressed={message.rating === value}

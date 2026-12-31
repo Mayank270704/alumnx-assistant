@@ -3,6 +3,7 @@ To ask only some of them again, add their numbers: python -m tests.check_answers
 Needs GEMINI_API_KEY and DATABASE_URL in backend/.env. Writes answers.md, which holds no keys."""
 import asyncio
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -31,15 +32,20 @@ async def ask(llm: Gemini, user: User, chat: uuid.UUID, text: str) -> dict:
     return dict(row)
 
 
+def said(words: str, text: str) -> bool:
+    """Whole numbers only: "6 week" is in "6-week program" but not in "16 weeks" or "26 Feb"."""
+    plain = [re.sub(r"[-*\s]+", " ", x.lower()) for x in (words, text)]
+    return bool(re.search(rf"(?<![\w,.]){re.escape(plain[0])}(?!\d|,\d)", plain[1]))
+
+
 def passed(item: dict, reply: dict) -> bool:
     if reply["content"].startswith("ERROR"):
         return False
     if item["kind"] == "not_covered":
         return reply["not_covered"] or any(
             w in reply["content"].lower() for w in ("not cover", "not mention"))
-    text = reply["content"].lower()
-    return not reply["not_covered"] and all(w.lower() in text for w in item["expect"]) and not any(
-        w.lower() in text for w in item.get("never", []))
+    return not reply["not_covered"] and all(said(w, reply["content"]) for w in item["expect"]) and not any(
+        said(w, reply["content"]) for w in item.get("never", []))
 
 
 async def main() -> None:

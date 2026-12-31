@@ -73,12 +73,13 @@ class Gate:
         self.slots.release()
 
 
-async def calls_today() -> int:
+async def calls_today(user_id: uuid.UUID | None = None) -> int:
     """Google resets the free quota at midnight Pacific time."""
     return await db.pool.fetchval(
         """select coalesce(sum(1 + retries), 0) from ai_calls
            where created_at >= date_trunc('day', now() at time zone 'America/Los_Angeles')
-                               at time zone 'America/Los_Angeles'"""
+                               at time zone 'America/Los_Angeles'
+             and ($1::uuid is null or user_id = $1)""", user_id
     )
 
 
@@ -129,12 +130,13 @@ class Gemini:
     async def _attempts(self, stage, contents, config, ctx) -> AsyncIterator[str | Step]:
         if not self.client:
             raise AIBusy("GEMINI_API_KEY is not set")
-        await self._check_quota(ctx)
         # First try, one retry, then the backup model when one is set.
         plan = [settings.gemini_model] * 2
         if settings.gemini_backup_model:
             plan.append(settings.gemini_backup_model)
+        await self._check_quota(ctx)
         async with self.gate:
+            await self._check_quota(ctx)  # again, because others may have used the last calls during the wait
             started = time.monotonic()
             for attempt, model in enumerate(plan):
                 sent_text = False
@@ -177,6 +179,9 @@ class Gemini:
         limit = settings.ai_calls_per_day
         if ctx.role == "user":
             limit = limit * (100 - settings.judge_reserve_percent) // 100
+            # One heavy user must not use up the day for everybody.
+            if ctx.user_id and await calls_today(ctx.user_id) >= settings.ai_calls_per_user:
+                raise QuotaReached
         if await calls_today() >= limit:
             raise QuotaReached
 

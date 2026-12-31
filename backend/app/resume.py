@@ -83,10 +83,12 @@ async def read_resume(llm: Gemini, name: str, data: bytes, ctx: CallContext) -> 
 
 
 async def save_profile(user_id, profile: Profile, confirmed: bool) -> None:
+    """A new upload never replaces the confirmed resume. Only the user's own confirmation does."""
     await db.pool.execute(
         """insert into profiles (user_id, profile, confirmed) values ($1, $2, $3)
            on conflict (user_id) do update set profile = excluded.profile,
-             confirmed = excluded.confirmed, updated_at = now()""",
+             confirmed = excluded.confirmed, updated_at = now()
+           where excluded.confirmed or not profiles.confirmed""",
         user_id, profile.model_dump(), confirmed,
     )
 

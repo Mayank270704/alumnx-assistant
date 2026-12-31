@@ -11,7 +11,7 @@ export interface Profile {
 export interface Match {
   score: number; score_if_learned?: number; learned_covers?: string[];
   parts: { skills: number; experience: number; preferences: number };
-  have: string[]; missing: string[]; skills_listed?: boolean;
+  have: string[]; missing: string[]; skills_listed?: boolean; max_years?: number;
   learn: { skill: string; course: string; week: string }[];
 }
 export interface Job { title: string; company: string; location: string; link: string; match?: Match }
@@ -23,7 +23,7 @@ export interface JobResult {
 
 export interface Message {
   id: number; role: "user" | "assistant"; content: string; created_at: string;
-  payload?: { jobs?: JobResult; resume?: Profile; removed?: string[]; sources?: string[]; saved?: boolean } | null;
+  payload?: { jobs?: JobResult; resume?: Profile; removed?: string[]; confirmed?: boolean; sources?: string[]; saved?: boolean } | null;
   usage?: Usage | null; rating?: Rating | null; answered?: boolean;
 }
 export interface Chat { id: string; title: string; last: string; at: string }

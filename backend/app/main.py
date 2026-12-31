@@ -302,19 +302,28 @@ class ProfileEdit(BaseModel):
     target_roles: list[str] = Field(default=[], max_length=5)
     preferred_locations: list[str] = Field(default=[], max_length=10)
     work_mode: Literal["", "remote", "hybrid", "onsite"] = ""
+    message_id: int = 0  # the resume card, so a reopened chat shows the corrected details
 
 
 @app.put("/api/profile")
 async def confirm_profile(body: ProfileEdit, user: User = Depends(current_user)) -> dict:
     clean = {k: [clean_message(x)[:200] for x in v if x.strip()] if isinstance(v, list) else v
-             for k, v in body.model_dump().items()}
+             for k, v in body.model_dump(exclude={"message_id"}).items()}
     await resume.save_profile(user.id, resume.Profile(**clean), confirmed=True)
-    return {"confirmed": True}
+    await db.pool.execute(
+        """update messages set payload = payload || $3
+           where id = $1 and user_id = $2 and payload ? 'resume'""",
+        body.message_id, user.id, {"resume": clean, "confirmed": True})
+    return {"confirmed": True, "resume": clean}
 
 
 @app.delete("/api/profile")
 async def delete_profile(user: User = Depends(current_user)) -> dict:
+    """Remove the resume details everywhere: the saved profile and the cards in the chats."""
     await db.pool.execute("delete from profiles where user_id = $1", user.id)
+    await db.pool.execute(
+        "update messages set payload = null, content = 'You deleted your resume details.' "
+        "where user_id = $1 and payload ? 'resume'", user.id)
     return {"deleted": True}
 
 

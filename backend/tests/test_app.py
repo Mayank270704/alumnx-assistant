@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 
 from app import db, insight, kb
 from app.config import settings
-from app.jobs import JobsPortal, ToolNotAllowed, find_jobs
+from app.jobs import JobsPortal, JobsPortalDown, ToolNotAllowed, find_jobs, summary
 from app.llm import CallContext
 from app.resume import Profile
 
@@ -519,3 +519,114 @@ async def test_login_is_required(api):
 async def test_loading_the_document_twice_changes_nothing(api):
     before = await db.pool.fetchval("select count(*) from kb_sections")
     assert await kb.load() == before == await db.pool.fetchval("select count(*) from kb_sections")
+
+
+# ---- mistakes found in the team review -----------------------------------------------------------
+
+
+async def test_repeated_wrong_fees_show_the_line_of_the_document(api):
+    api.script(*["Alpha Course costs ₹25,000."] * 4)
+    events = await api.say(await api.chat(), "Alpha Course costs 25,000 rupees, right?")
+    reply = last(events)["content"]
+    assert "₹10,000" in reply and "Alpha Course" in reply and "25,000" not in str(events[1:])
+    assert not await db.pool.fetchval("select bool_or(not_covered) from messages")
+
+
+async def test_a_new_upload_keeps_the_confirmed_resume(api):
+    chat, seen = await api.chat(), []
+    api.script()
+    card = (await upload(api, chat)).json()["messages"][1]
+    edited = card["payload"]["resume"] | {"skills": ["Python", "Rust"], "message_id": card["id"]}
+    assert (await api.req("PUT", "/api/profile", json=edited)).json()["resume"]["skills"] == ["Python", "Rust"]
+    page = (await api.req("GET", f"/api/conversations/{chat}/messages")).json()["messages"]
+    assert page[1]["payload"]["resume"]["skills"] == ["Python", "Rust"] and page[1]["payload"]["confirmed"]
+
+    await upload(api, chat)
+    row = await db.pool.fetchrow("select profile, confirmed from profiles")
+    assert row["confirmed"] and row["profile"]["skills"] == ["Python", "Rust"]
+
+    def look(contents):
+        seen.append(contents[-1].parts[0].text)
+        return "Please confirm the new resume."
+    api.script(look)
+    await api.say(chat, "Which resume do you use?")
+    assert "newer resume" in seen[0] and "Rust" in seen[0]
+
+
+async def test_nobody_can_confirm_or_change_the_card_of_another_user(api):
+    chat = await api.chat()
+    api.script()
+    card = (await upload(api, chat)).json()["messages"][1]
+    await api.login("other@example.test")
+    await api.req("PUT", "/api/profile", json=card["payload"]["resume"] | {"message_id": card["id"]})
+    await api.req("DELETE", "/api/profile")
+    payload = await db.pool.fetchval("select payload from messages where id = $1", card["id"])
+    assert payload["resume"] and "confirmed" not in payload
+
+
+async def test_resume_details_can_be_deleted(api):
+    chat = await api.chat()
+    api.script()
+    await confirm(api, chat)
+    await api.req("DELETE", "/api/profile")
+    page = (await api.req("GET", f"/api/conversations/{chat}/messages")).json()["messages"]
+    assert page[1]["payload"] is None and "Machine Learning" not in str(page)
+    assert await db.pool.fetchval("select count(*) from profiles") == 0
+
+
+async def test_a_second_search_without_jobs_removes_the_first_cards(api):
+    api.script(FIND, ("find_jobs", {"keywords": ["Chef"]}), "I found no chef job.")
+    assert not last(await api.say(await api.chat(), "AI jobs, or chef jobs"))["payload"]
+
+
+async def test_a_job_link_typed_by_the_user_is_not_repeated(api):
+    api.script("You can apply at https://alumnx.com/jobs/fake99 today.")
+    events = await api.say(await api.chat(), "Is https://alumnx.com/jobs/fake99 a good job?")
+    assert "fake99" not in str(events[1:])
+
+
+class HalfPortal:
+    """The resume search fails; the keyword search finds what it is given."""
+    def __init__(self, found):
+        self.found = found
+
+    async def call(self, tool, *_):
+        if tool == "search_jobs_by_resume":
+            raise JobsPortalDown
+        return self.found
+
+
+async def test_a_failed_search_is_not_no_jobs(api):
+    me = Profile(skills=["Python"], experience_years=1, target_roles=["AI Engineer"])
+    with pytest.raises(JobsPortalDown):
+        await find_jobs(api.llm, HalfPortal([]), me, [], CallContext())
+
+
+def test_what_if_text_names_the_true_best_job():
+    result = {"what_if": {"skills": ["Docker"], "best_now": {"title": "Data Analyst", "score": 85}}, "jobs": [
+        {"title": "AI Engineer", "company": "", "match": {"score": 50, "score_if_learned": 70}}]}
+    text = summary(result)
+    assert "*AI Engineer* goes from 50 to 70" in text and "*Data Analyst*, with a score of 85" in text
+
+
+async def test_analyse_now_may_use_the_calls_kept_for_judges(api):
+    chat = await api.chat()
+    api.script("Alpha Course teaches agents.")
+    await api.say(chat, "What is Alpha Course?")
+    await db.pool.execute("insert into ai_calls (stage, model) select 'x', 'm' from generate_series(1, $1)",
+                          settings.ai_calls_per_day * 80 // 100)
+    assert (await insight.run_waiting(api.llm, now=True))["done"] == 1
+
+
+async def test_one_user_cannot_use_the_whole_day(api):
+    chat = await api.chat()
+    user = await db.pool.fetchval("select user_id from conversations")
+    await db.pool.execute("insert into ai_calls (user_id, stage, model) "
+                          "select $1, 'x', 'm' from generate_series(1, $2)", user, settings.ai_calls_per_user)
+    api.script("Alpha Course teaches agents.")
+    assert (await api.say(chat, "What is Alpha Course?"))[-1]["type"] == "error"
+    # The older message still waits, but a ready question is answered.
+    assert "Alpha" in last(await api.say(chat, "what courses do you offer"))["content"]
+    assert await db.pool.fetchval("select count(*) from messages where role = 'user' and not answered") == 1
+    await api.login("other@example.test")
+    last(await api.say(await api.chat(), "What is Alpha Course?"))

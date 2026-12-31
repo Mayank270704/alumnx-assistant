@@ -50,6 +50,7 @@ class Settings:
     # Free-quota protection. Set these to the numbers shown in Google AI Studio.
     ai_calls_per_minute: int = _int("AI_CALLS_PER_MINUTE", 13)
     ai_calls_per_day: int = _int("AI_CALLS_PER_DAY", 450)
+    ai_calls_per_user: int = _int("AI_CALLS_PER_USER", 90)
     ai_max_parallel: int = _int("AI_MAX_PARALLEL", 3)
     judge_reserve_percent: int = _int("JUDGE_RESERVE_PERCENT", 20)
 

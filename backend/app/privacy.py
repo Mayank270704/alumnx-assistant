@@ -17,7 +17,10 @@ _RESUME_ONLY = [
     ("[address]", re.compile(r"(?im)^.*\baddress\b\s*[:\-].*$|^.*\b[1-9]\d{5}\b\s*$")),
     ("[family]", re.compile(r"(?im)^.*\b(?:father|mother)'?s? name\b.*$")),
 ]
-_HEADINGS = {"resume", "curriculum vitae", "cv", "profile", "summary", "objective", "skills"}
+_HEADINGS = {"resume", "curriculum vitae", "cv", "profile", "summary", "objective", "skills", "name"}
+_SEPARATOR = re.compile(r"\s*(?:[|,•·:;/()–—]|\s-\s|\[[^\]]*\]|\t|\s{2,})\s*")
+_JOB_WORD = re.compile(r"\b(?:engineer|developer|analyst|scientist|manager|designer|architect|intern|consultant|student"
+                       r"|fresher|tester|administrator|lead|specialist|trainee)\b", re.I)
 
 
 def clean_message(text: str) -> str:
@@ -35,16 +38,21 @@ def clean_resume(text: str) -> tuple[str, list[str]]:
         text, n = rule.subn(label, text)
         if n:
             found.append(label.strip("[]"))
-    # The first line of a resume is nearly always the person's name.
+    # The first line of a resume is nearly always the person's name, often with a job title: "Asha Verma | AI Engineer".
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        words = line.split()
-        if not words:
+        parts = [p.strip() for p in _SEPARATOR.split(line)]
+        parts = [p for p in parts if p and p.lower() not in _HEADINGS]
+        if not parts:
             continue
-        if line.strip().lower() in _HEADINGS:
-            continue
-        if len(words) <= 5 and re.fullmatch(r"(?:name\s*[:\-]\s*)?[A-Za-z .'\-]+", line.strip(), re.I):
-            lines[i] = "[name]"
+        names = [p for p in parts if len(p.split()) <= 5 and re.fullmatch(r"(?:[^\W\d_]|[ .'’\-])+", p)]
+        # "AI Engineer | Asha Verma": the part without a job word is the name.
+        name = next((p for p in names if not _JOB_WORD.search(p)), names[0] if names else "")
+        if name:
+            lines[i] = line.replace(name, "[name]", 1)
             found.append("name")
+            if len(name.split()) > 1 and not _JOB_WORD.search(name):
+                rest = "\n".join(lines[i + 1:])
+                lines[i + 1:] = re.sub(rf"\b{re.escape(name)}(?!\w)", "[name]", rest, flags=re.I).splitlines()
         break
     return "\n".join(lines), found

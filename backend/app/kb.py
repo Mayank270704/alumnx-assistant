@@ -10,6 +10,7 @@ from .config import settings
 
 FOLDER = Path(os.getenv("KNOWLEDGE_DIR") or Path(__file__).parent.parent / "knowledge")
 MAX_SECTION = 1800
+document = ""                        # the whole text, for the fact check
 aliases: dict[str, list[str]] = {}   # course -> its short names
 plans: list[str] = []                # names of price plans
 teaching: list[str] = []             # courses that teach skills week by week
@@ -93,7 +94,9 @@ def _chunks(text: str) -> list[str]:
 
 async def load() -> int:
     """Copy the document into the database. Unchanged sections are left alone."""
+    global document
     sections = split_sections((FOLDER / "alumnx.md").read_text(encoding="utf-8"))
+    document = "\n".join(f"{s['title']}\n{s['content']}" for s in sections)
     courses = json.loads((FOLDER / "courses.json").read_text(encoding="utf-8"))
     aliases.update({c["name"]: c["also"] for c in courses})
     plans[:] = [p for c in courses for p in c["plans"]]

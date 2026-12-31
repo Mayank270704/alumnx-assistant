@@ -29,6 +29,7 @@ export function Login({ config, onDone }: { config: Config; onDone: () => void }
       {!config.local_login && <>
         <button className="primary" disabled={busy} onClick={() => run(login.google)}>Continue with Google</button>
         <div className="or">or use a test login</div>
+        <p className="or">Evaluating this project? Please use the test login you were given, not Google. It opens the full view.</p>
       </>}
       <form onSubmit={submit}>
         <label>Email<input type="email" required value={email} autoComplete="username"
