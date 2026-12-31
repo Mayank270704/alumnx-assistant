@@ -1,0 +1,71 @@
+"""Ask the 30 questions with the real Gemini model: python -m tests.check_answers
+Needs GEMINI_API_KEY and DATABASE_URL in backend/.env. Writes answers.md, which holds no keys."""
+import asyncio
+import json
+import uuid
+from pathlib import Path
+
+from app import agent, db, kb
+from app.auth import User
+from app.jobs import JobsPortal
+from app.llm import Gemini
+
+HERE = Path(__file__).parent
+
+
+async def ask(llm: Gemini, user: User, chat: uuid.UUID, text: str) -> dict:
+    await db.pool.execute(
+        "insert into messages (conversation_id, user_id, role, content) values ($1, $2, 'user', $3)",
+        chat, user.id, text)
+    events = [e async for e in agent.answer(llm, JobsPortal(), user, chat)]
+    if events[-1]["type"] != "done":
+        return {"content": f"ERROR: {events[-1].get('text')}", "not_covered": False}
+    row = await db.pool.fetchrow(
+        "select content, not_covered from messages where id = $1", events[-1]["message"]["id"])
+    return dict(row)
+
+
+def passed(item: dict, reply: dict) -> bool:
+    if reply["content"].startswith("ERROR"):
+        return False
+    if item["kind"] == "not_covered":
+        return reply["not_covered"] or "not cover" in reply["content"].lower()
+    text = reply["content"].lower()
+    return not reply["not_covered"] and all(w.lower() in text for w in item["expect"]) and not any(
+        w.lower() in text for w in item.get("never", []))
+
+
+async def main() -> None:
+    await db.connect()
+    print("Knowledge Base sections:", await kb.load())
+    llm, user = Gemini(), User(uuid.uuid4(), "judge", True)
+    await db.pool.execute("insert into users (id, role) values ($1, 'judge')", user.id)
+    lines, good = [], 0
+    questions = json.loads((HERE / "questions.json").read_text(encoding="utf-8"))
+    try:
+        for number, item in enumerate(questions, 1):
+            chat = await db.pool.fetchval("insert into conversations (user_id) values ($1) returning id", user.id)
+            if "before" in item:
+                await ask(llm, user, chat, item["before"])
+            reply = await ask(llm, user, chat, item["q"])
+            ok = passed(item, reply)
+            good += ok
+            print(f"{number:2} {'ok   ' if ok else 'CHECK'} {item['q']}")
+            mark = 'ok' if ok else 'CHECK'
+            lines.append(f"## {number}. {item['q']}\n\n{mark} ({item['kind']})\n\n{reply['content']}\n")
+        used = await db.pool.fetchrow(
+            """select count(*) as calls, coalesce(sum(input_tokens), 0) as tokens_in,
+                      coalesce(sum(output_tokens), 0) as tokens_out, coalesce(sum(cost_usd), 0)::float as usd
+               from ai_calls where user_id = $1""", user.id)
+        total = (f"{good} of {len(questions)} passed the word check. "
+                 f"{used['calls']} AI calls, {used['tokens_in']} tokens in, "
+                 f"{used['tokens_out']} out, ${used['usd']:.4f} at the paid price.")
+        print(total)
+        (HERE.parent / "answers.md").write_text(f"# Answer test\n\n{total}\n\n" + "\n".join(lines), encoding="utf-8")
+    finally:
+        await db.pool.execute("delete from users where id = $1", user.id)  # removes the test chats too
+        await db.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

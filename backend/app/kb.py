@@ -93,8 +93,8 @@ def _chunks(text: str) -> list[str]:
 
 async def load() -> int:
     """Copy the document into the database. Unchanged sections are left alone."""
-    sections = split_sections((FOLDER / "alumnx.md").read_text())
-    courses = json.loads((FOLDER / "courses.json").read_text())
+    sections = split_sections((FOLDER / "alumnx.md").read_text(encoding="utf-8"))
+    courses = json.loads((FOLDER / "courses.json").read_text(encoding="utf-8"))
     aliases.update({c["name"]: c["also"] for c in courses})
     plans[:] = [p for c in courses for p in c["plans"]]
     teaching[:] = [c["name"] for c in courses if c["teaches"]]
@@ -172,7 +172,7 @@ def _week(line: str) -> str:
 
 def saved_answers() -> list[dict]:
     """Ready-made answers, checked by hand against the document. They cost no AI tokens."""
-    return json.loads((FOLDER / "saved_answers.json").read_text())
+    return json.loads((FOLDER / "saved_answers.json").read_text(encoding="utf-8"))
 
 
 def _plain(text: str) -> str:
@@ -189,5 +189,5 @@ def saved_answer_for(question: str) -> dict | None:
 
 def support_line() -> str:
     contact = settings.support_contact or json.loads(
-        (FOLDER / "support.json").read_text())["contact"]
+        (FOLDER / "support.json").read_text(encoding="utf-8"))["contact"]
     return contact

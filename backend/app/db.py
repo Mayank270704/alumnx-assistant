@@ -27,7 +27,7 @@ async def connect() -> None:
         ssl=None if local else "require",
         command_timeout=20,
     )
-    await pool.execute((Path(__file__).parent / "schema.sql").read_text())
+    await pool.execute((Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
 
 
 async def close() -> None:
