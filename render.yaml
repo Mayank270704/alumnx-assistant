@@ -1,0 +1,37 @@
+# Render Blueprint: a free API server and a free static site.
+# "sync: false" means Render asks for the value; it is never stored in this file.
+services:
+  - type: web
+    name: alumnx-assistant-api
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - { key: DATABASE_URL, sync: false }
+      - { key: SUPABASE_URL, sync: false }
+      - { key: SUPABASE_PUBLISHABLE_KEY, sync: false }
+      - { key: GEMINI_API_KEY, sync: false }
+      - { key: ALUMNX_MCP_URL, sync: false }
+      - { key: ADMIN_EMAILS, sync: false }
+      - { key: JUDGE_EMAILS, sync: false }
+      - { key: ALLOWED_ORIGINS, sync: false }
+      - { key: TURNSTILE_SITE_KEY, sync: false }
+      - { key: TURNSTILE_SECRET_KEY, sync: false }
+      - { key: AI_CALLS_PER_MINUTE, value: "10" }
+      - { key: AI_CALLS_PER_DAY, value: "400" }
+
+  - type: web
+    name: alumnx-assistant
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - { key: VITE_API_URL, sync: false }
+    headers:
+      - { path: /*, name: X-Frame-Options, value: DENY }
+      - { path: /*, name: X-Content-Type-Options, value: nosniff }
+      - { path: /*, name: Referrer-Policy, value: strict-origin-when-cross-origin }

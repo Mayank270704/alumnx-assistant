@@ -1,0 +1,6 @@
+[
+  {"name": "AI FDE Accelerator", "also": ["Accelerator"], "teaches": true,
+   "plans": ["Standard", "Placement Support"]},
+  {"name": "Personalised AI Mentorship", "also": ["Mentorship"], "teaches": false, "plans": []},
+  {"name": "FDE Talent Hunt", "also": ["Talent Hunt", "the hunt"], "teaches": false, "plans": []}
+]

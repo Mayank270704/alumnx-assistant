@@ -1,0 +1,22 @@
+[
+  {"question": "What programs do you offer?", "show": true,
+   "also": ["what courses do you offer", "which courses do you offer", "what programs does alumnx offer", "what programs does alumnx ai labs offer", "programs", "courses"],
+   "sources": ["Our programs and curriculum"],
+   "answer": "Alumnx AI Labs has three offerings:\n- *AI FDE Accelerator, Standard plan*: a live 6-week program for engineers with 1 to 8 years of experience. ₹20,060 incl. GST.\n- *AI FDE Accelerator, Placement Support plan*: everything in Standard, plus placement training, mock interviews and placement support for deserving candidates. ₹25,000 incl. GST.\n- *Personalised AI Mentorship*: one-on-one guidance for senior professionals. ₹1,25,000.\n\nWhich one would you like to know more about?"},
+  {"question": "What is the fee of the AI FDE Accelerator?", "show": true,
+   "also": ["accelerator fee", "ai fde accelerator fee", "what is the accelerator fee", "how much does the ai fde accelerator cost"],
+   "sources": ["The two plans compared"],
+   "answer": "The *AI FDE Accelerator* has two plans, per participant:\n- *Standard*: ₹20,060 incl. GST\n- *Placement Support*: ₹25,000 incl. GST"},
+  {"question": "When does the AI FDE Accelerator start?", "show": true,
+   "also": ["when is the next cohort", "when does the next cohort start", "next cohort", "when does the accelerator start"],
+   "sources": ["Dates, duration and timings of the current cohort"],
+   "answer": "The *AI FDE Accelerator* runs from 18 January to 26 February 2027 (6 weeks, live).\n- Live sessions: Mon to Fri, 9 to 10 PM IST\n- Project sessions: Saturdays, 11 AM to 4 PM IST\n- Demo day: Saturday 27 February 2027"},
+  {"question": "Who is Vijender Pochampally?", "show": true,
+   "also": ["who is vijender", "who is the founder", "who is the founder of alumnx", "who founded alumnx", "who is the founder of alumnx ai labs"],
+   "sources": ["About Vijender Pochampally"],
+   "answer": "Vijender Pochampally is the founder and CEO of Alumnx AI Labs, and the primary instructor of all its programs. He has a B.Tech from IIT Guwahati, an MBA from SIBM Pune, and 20+ years in technology, including TCS, Infosys, Deloitte, BuzzBoard and HighRadius. He founded Alumnx AI Labs in 2024."},
+  {"question": "How can I contact Alumnx?", "show": false,
+   "also": ["contact", "contact details", "how do i contact alumnx", "phone number", "email address"],
+   "sources": ["Contact"],
+   "answer": "You can reach Alumnx AI Labs here:\n- Email: support@alumnx.com\n- Phone / WhatsApp: +91 99490 14298\n- Website: alumnx.com\n- Office: 5th Floor, CS Coworking Spaces, Whitefields, Kondapur, Hyderabad, Telangana 500084"}
+]

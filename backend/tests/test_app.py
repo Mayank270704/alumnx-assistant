@@ -1,0 +1,317 @@
+"""The whole app through its API, with a real PostgreSQL and stand-ins for Gemini and the portal."""
+import asyncio
+
+import pytest
+from google.genai import errors
+
+from app import db, insight, kb
+from app.config import settings
+from app.jobs import JobsPortal, ToolNotAllowed
+
+from .conftest import last
+from .fakes import fake_portal
+from .test_units import LONG, docx_bytes
+
+FIND = ("find_jobs", {"keywords": ["AI Engineer"]})
+
+
+async def upload(api, chat, made_up="true"):
+    return await api.req("POST", f"/api/conversations/{chat}/resume", data={"made_up": made_up},
+                         files={"file": ("priya.docx", docx_bytes(LONG))})
+
+
+async def confirm(api, chat):
+    profile = (await upload(api, chat)).json()["messages"][1]["payload"]["resume"]
+    assert (await api.req("PUT", "/api/profile", json=profile)).status_code == 200
+
+
+# ---- scope 1: knowledge base chat ---------------------------------------------------------
+
+
+async def test_question_uses_one_call_and_shows_its_cost(api):
+    await api.login("judge@example.test")
+    client = api.script("The Alpha Course fee is ₹10,000.")
+    reply = last(await api.say(await api.chat(), "What is the fee of Alpha Course?"))
+    assert reply["content"] == "The Alpha Course fee is ₹10,000."
+    assert len(client.calls) == 1
+    assert "₹10,000" in client.calls[0][1][-1].parts[0].text  # the section was found before the call
+    stage = reply["usage"]["stages"][0]
+    assert (stage["stage"], stage["input"], stage["output"]) == ("write_answer", 100, 20)
+    assert reply["usage"]["cost"] == pytest.approx((100 * 0.30 + 20 * 2.50) / 1e6)
+
+
+async def test_wrong_fee_is_never_shown(api):
+    api.script("Alpha Course costs ₹25,000.", "Alpha Course costs ₹10,000.")
+    events = await api.say(await api.chat(), "Fee of Alpha Course?")
+    assert last(events)["content"] == "Alpha Course costs ₹10,000."
+    assert "25,000" not in str(events)
+
+
+async def test_not_covered_after_a_second_search(api):
+    client = api.script("[NOT_COVERED]", "[NOT_COVERED]")
+    reply = last(await api.say(await api.chat(), "Is there a hostel?"))
+    assert "will not guess" in reply["content"] and "support@example.test" in reply["content"]
+    assert len(client.calls) == 2
+    await api.login("admin@example.test")
+    seen = (await api.req("GET", "/api/admin/overview")).json()["unanswered"]
+    assert seen[0]["question"] == "Is there a hostel?"
+
+
+async def test_loop_stops_after_four_steps(api):
+    search = ("search_knowledge_base", {"query": "x"})
+    client = api.script(search, search, search, "[NOT_COVERED]")
+    last(await api.say(await api.chat(), "Something odd"))
+    assert len(client.calls) == 4 and client.calls[-1][2].tools is None
+
+
+async def test_follow_up_keeps_context(api):
+    client = api.script("Alpha Course teaches agents.", "Alpha Course starts on 5 February 2027.")
+    chat = await api.chat()
+    await api.say(chat, "Tell me about Alpha Course")
+    last(await api.say(chat, "When does it start?"))
+    sent = client.calls[1][1]
+    assert sent[0].parts[0].text == "Tell me about Alpha Course"
+    assert "5 February 2027" in sent[-1].parts[0].text
+
+
+async def test_saved_answers_and_greetings_use_no_tokens(api):
+    await api.login("judge@example.test")
+    client = api.script()
+    chat = await api.chat()
+    for text in ("Hi!", "what courses do you offer", "Thank you"):
+        assert last(await api.say(chat, text))["usage"]["input"] == 0
+    assert client.calls == []
+
+
+async def test_history_survives_and_is_private(api):
+    api.script("Alpha Course teaches agents.")
+    chat = await api.chat()
+    await api.say(chat, "Tell me about Alpha Course")
+    await api.login()  # a new session of the same user
+    page = (await api.req("GET", f"/api/conversations/{chat}/messages")).json()
+    assert [m["role"] for m in page["messages"]] == ["user", "assistant"]
+    assert (await api.req("GET", "/api/conversations")).json()[0]["title"] == "Tell me about Alpha Course"
+    await api.login("other@example.test")
+    for method, path in (("GET", "messages"), ("POST", "retry")):
+        assert (await api.req(method, f"/api/conversations/{chat}/{path}")).status_code == 404
+    assert (await api.req("DELETE", f"/api/conversations/{chat}")).status_code == 404
+
+
+async def test_long_chat_gets_a_summary(api):
+    api.script(*["Alpha Course teaches agents."] * 12)
+    chat = await api.chat()
+    for i in range(12):
+        await db.pool.execute("update messages set created_at = now() - interval '2 minutes'")
+        last(await api.say(chat, f"Question number {i} about Alpha"))
+    from app.main import _background
+    await asyncio.gather(*_background)
+    row = await db.pool.fetchrow("select summary, (select count(*) from messages) as n from conversations")
+    assert row["summary"] and row["n"] == 24
+
+
+async def test_customers_do_not_see_tokens_or_cost(api):
+    api.script("Alpha Course teaches agents.")
+    chat = await api.chat()
+    assert last(await api.say(chat, "Tell me about Alpha Course"))["usage"] is None
+    page = (await api.req("GET", f"/api/conversations/{chat}/messages")).json()
+    assert page["usage"] is None and all(m["usage"] is None for m in page["messages"])
+    assert (await upload(api, chat)).json()["messages"][1]["usage"] is None
+    assert await db.pool.fetchval("select count(*) from ai_calls where input_tokens > 0") == 2  # still recorded
+
+
+# ---- scope 2: resume and jobs ---------------------------------------------------------------
+
+
+async def test_resume_to_scored_jobs(api):
+    await api.login("judge@example.test")
+    chat = await api.chat()
+    api.script(FIND, "The AI Engineer role fits best. Docker is missing.")
+    card = (await upload(api, chat)).json()["messages"][1]
+    assert card["payload"]["resume"]["skills"] and card["usage"]["stages"][0]["stage"] == "read_resume"
+    assert (await api.req("PUT", "/api/profile", json=card["payload"]["resume"])).status_code == 200
+
+    reply = last(await api.say(chat, "Find jobs for me"))
+    jobs = reply["payload"]["jobs"]
+    best = jobs["jobs"][0]
+    assert best["title"] == "AI Engineer" and best["link"] == "https://jobs.example.test/1?ref=portal"
+    assert best["match"]["parts"] == {"skills": 40, "experience": 25, "preferences": 15}
+    assert best["match"]["learn"] == [{"skill": "Docker", "course": "Alpha Course", "week": "Week 3"}]
+    assert jobs["hidden"] == [{"title": "Lead Architect", "reason": "needs 8+ years of experience"}]
+    assert {kind for kind, _ in api.portal_log} == {"resume", "keyword"}
+    assert [s["stage"] for s in reply["usage"]["stages"]] == ["choose_tool", "job_requirements", "write_answer"]
+
+
+async def test_job_posts_are_read_only_once(api):
+    await api.login("judge@example.test")
+    chat = await api.chat()
+    api.script(FIND, "Good fit.", FIND, "Good fit.")
+    await confirm(api, chat)
+    await api.say(chat, "Find jobs")
+    second = last(await api.say(chat, "Find jobs again please"))
+    assert "job_requirements" not in [s["stage"] for s in second["usage"]["stages"]]
+
+
+async def test_job_title_only_gives_no_personal_score(api):
+    api.script(FIND, "Here are the jobs.")
+    jobs = last(await api.say(await api.chat(), "AI engineer jobs"))["payload"]["jobs"]
+    assert jobs["personal_score"] is False and "match" not in jobs["jobs"][0]
+    assert {kind for kind, _ in api.portal_log} == {"keyword"}
+
+
+async def test_what_if_i_learn_docker(api):
+    chat = await api.chat()
+    api.script(("find_jobs", {"skills_to_learn": ["Docker"]}), "Docker helps.")
+    await confirm(api, chat)
+    best = last(await api.say(chat, "What if I learn Docker?"))["payload"]["jobs"]["jobs"][0]["match"]
+    assert (best["score"], best["score_if_learned"]) == (80, 100)
+
+
+async def test_portal_down_is_not_no_jobs(api):
+    from app.main import app
+    app.state.portal = JobsPortal("http://127.0.0.1:9/mcp/secret-link")
+    api.script(FIND, "I cannot reach the jobs portal, please try again.")
+    reply = last(await api.say(await api.chat(), "AI engineer jobs"))
+    assert reply["payload"] == {"jobs_error": True} and "secret-link" not in str(reply)
+
+
+async def test_post_job_is_blocked():
+    log: list = []
+    with pytest.raises(ToolNotAllowed):
+        await JobsPortal(fake_portal(log)).call("post_job", "x")
+    assert log == []
+
+
+async def test_resume_needs_the_made_up_tick(api):
+    api.script()
+    assert (await upload(api, await api.chat(), made_up="false")).status_code == 429
+
+
+async def test_the_ai_never_sees_contact_details(api):
+    client = api.script()
+    text = "Priya Test\npriya@example.test\n+91 98765 43210\n" + LONG
+    await api.req("POST", f"/api/conversations/{await api.chat()}/resume", data={"made_up": "true"},
+                  files={"file": ("r.docx", docx_bytes(text))})
+    sent = client.calls[0][1][0].parts[0].text
+    assert "Priya" not in sent and "98765" not in sent and "two years" in sent
+
+
+# ---- scope 3: feedback, sentiment, dashboard ---------------------------------------------------
+
+
+async def test_human_rating_beats_ai(api):
+    api.script("Alpha Course teaches agents.", "Beta Course teaches data.")
+    chat = await api.chat()
+    first = last(await api.say(chat, "What is Alpha Course?"))
+    second = last(await api.say(chat, "What is Beta Course?"))
+    await api.req("POST", f"/api/messages/{first['id']}/rating", json={"rating": "happy"})
+    assert await insight.run_waiting(api.llm) == {"done": 0, "failed": 0}  # not quiet for 10 minutes yet
+    await db.pool.execute("update conversations set last_message_at = now() - interval '11 minutes'")
+    assert (await insight.run_waiting(api.llm))["done"] == 1
+    rows = {r["message_id"]: (r["rating"], r["source"]) for r in await db.pool.fetch("select * from feedback")}
+    assert rows == {first["id"]: ("happy", "human"), second["id"]: ("neutral", "ai")}
+    # The user changes their mind about an AI-judged reply.
+    await api.req("POST", f"/api/messages/{second['id']}/rating", json={"rating": "not_happy"})
+    row = await db.pool.fetchrow("select rating, source from feedback where message_id = $1", second["id"])
+    assert tuple(row) == ("not_happy", "human")
+
+
+async def test_reopened_chat_studies_only_new_messages(api):
+    client = api.script("Alpha Course teaches agents.", "Beta Course teaches data.")
+    chat = await api.chat()
+    await api.say(chat, "What is Alpha Course?")
+    await insight.run_waiting(api.llm, now=True)
+    await api.say(chat, "What is Beta Course?")
+    await insight.run_waiting(api.llm, now=True)
+    text = client.calls[-1][1][0].parts[0].text
+    assert "Earlier result: neutral" in text and "What is Alpha" not in text and "What is Beta" in text
+
+
+async def test_dashboard_numbers(api):
+    api.script("Alpha Course costs ₹10,000.")
+    chat = await api.chat()
+    reply = last(await api.say(chat, "What is the fee of Alpha Course?"))
+    await api.req("POST", f"/api/messages/{reply['id']}/rating", json={"rating": "happy"})
+    assert (await api.req("GET", "/api/admin/overview")).status_code == 403
+    await api.login("judge@example.test")
+    await api.req("POST", "/api/admin/insights")
+    data = (await api.req("GET", "/api/admin/overview")).json()
+    assert (data["conversations"], data["queries"]) == (1, 1)
+    assert data["categories"] == [{"label": "Fees & Payment", "n": 1}]
+    assert data["feedback"] == [{"source": "human", "rating": "happy", "n": 1}]
+    assert {s["stage"] for s in data["stages"]} == {"write_answer", "insight"}
+    assert data["usage"]["paid"] == 0 and data["usage"]["cost"] > 0 and len(data["trend"]) == 7
+    row = (await api.req("GET", "/api/admin/conversations")).json()[0]
+    assert (row["queries"], row["human"], row["human_rating"]) == (1, 1, "happy")
+    detail = (await api.req("GET", f"/api/admin/conversations/{chat}")).json()
+    assert len(detail["messages"]) == 2 and len(detail["calls"]) == 2
+
+
+# ---- shield, queue and failures ------------------------------------------------------------------
+
+
+async def test_repeated_and_fast_messages_are_blocked_without_ai(api):
+    client = api.script(*["Alpha Course teaches agents."] * 10)
+    chat = await api.chat()
+    codes = [r if isinstance(r, list) else r.json()["reason"]
+             for r in [await api.say(chat, "Tell me about Alpha") for _ in range(5)]]
+    assert codes[3:] == ["repeat", "repeat"] and len(client.calls) == 3
+    replies = [await api.say(chat, f"Alpha question {i}") for i in range(6)]
+    assert replies[-1].json()["reason"] == "too fast"
+    await api.login("admin@example.test")
+    blocked = (await api.req("GET", "/api/admin/overview")).json()["blocked"]
+    assert blocked == [{"label": "repeat", "n": 2}, {"label": "too fast", "n": 1}]
+
+
+async def test_messages_sent_together_become_one_turn(api):
+    slow = asyncio.Event()
+    client = api.script("Alpha Course teaches agents.", "Beta Course teaches data.")
+    real = client.generate_content_stream
+
+    async def wait_first(**kw):
+        if not client.calls:
+            await slow.wait()
+        return await real(**kw)
+    client.generate_content_stream = wait_first
+    chat = await api.chat()
+    first = asyncio.create_task(api.say(chat, "Tell me about Alpha"))
+    await asyncio.sleep(0.2)
+    others = [asyncio.create_task(api.say(chat, t)) for t in ("and Beta?", "is it online?")]
+    await asyncio.sleep(0.2)
+    slow.set()
+    results = await asyncio.gather(first, *others)
+    assert len(client.calls) == 2
+    assert sorted(r[-1]["type"] for r in results) == ["done", "done", "joined"]
+
+
+async def test_busy_ai_is_retried_then_explained(api):
+    busy = errors.ServerError(503, {"error": {"message": "busy"}})
+    api.script(busy, "Alpha Course teaches agents.")
+    chat = await api.chat()
+    last(await api.say(chat, "Tell me about Alpha"))
+    assert await db.pool.fetchval("select retries from ai_calls") == 1
+    api.script(busy, busy, "Beta Course teaches data.")
+    failed = await api.say(chat, "Tell me about Beta")
+    assert failed[-1] == {"type": "error", "retry": True, "text": failed[-1]["text"]}
+    again = await api.req("POST", f"/api/conversations/{chat}/retry")
+    assert "Beta Course teaches data." in again.text
+
+
+async def test_quota_keeps_a_share_for_judges(api):
+    limit = settings.ai_calls_per_day * 80 // 100
+    await db.pool.execute("insert into ai_calls (stage, model) select 'x', 'y' from generate_series(1, $1)", limit)
+    api.script("Alpha Course teaches agents.")
+    events = await api.say(await api.chat(), "Tell me about Alpha")
+    assert events[-1]["type"] == "error" and "limit" in events[-1]["text"]
+    await api.login("judge@example.test")
+    last(await api.say(await api.chat(), "Tell me about Alpha"))
+
+
+async def test_login_is_required(api):
+    api.headers = {}
+    for path in ("/api/me", "/api/conversations", "/api/admin/overview"):
+        assert (await api.req("GET", path)).status_code == 401
+
+
+async def test_loading_the_document_twice_changes_nothing(api):
+    before = await db.pool.fetchval("select count(*) from kb_sections")
+    assert await kb.load() == before == await db.pool.fetchval("select count(*) from kb_sections")
