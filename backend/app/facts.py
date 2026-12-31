@@ -17,7 +17,8 @@ _DATE_DM = re.compile(rf"\b{_DAY}\s+(?:of\s+)?{_MONTH}\b", re.I)
 _DATE_MD = re.compile(rf"\b{_MONTH}\.?\s+{_DAY}\b(?!\s*(?:weeks?|months?|days?))", re.I)
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.I)
 _SPAN = re.compile(
-    r"\b(\d+|" + "|".join(_WORDS) + r")(?:\s*\+)?[\s-]+(day|week|month|year|hour|session|seat)s?\b", re.I)
+    r"(?<![\d.])\b(\d+(?:\.\d+)?|" + "|".join(_WORDS) + r")(?:\s*\+)?"
+    r"[\s-]+(day|week|month|year|hour|session|seat)s?\b", re.I)
 _CLOCK = re.compile(
     r"\b(\d{1,2}(?::\d\d)?)(?:\s*(?:to|-|–)\s*(\d{1,2}(?::\d\d)?))?\s*([ap])\.?m\b", re.I)
 _SCALE = {"k": 1e3, "l": 1e5, "lakh": 1e5, "lpa": 1e5, "crore": 1e7}
@@ -45,7 +46,7 @@ def find_facts(text: str) -> dict[str, str]:
         facts[f"percent {float(m[1]):g}"] = m[0]
     for m in _SPAN.finditer(text):
         number = _WORDS.get(m[1].lower(), m[1])
-        facts[f"{m[2].lower()} {int(number)}"] = m[0]
+        facts[f"{m[2].lower()} {float(number):g}"] = m[0]
     for m in _CLOCK.finditer(text):
         for hour in filter(None, (m[1], m[2])):  # "9 to 10 PM" holds two times
             facts[f"time {hour.removesuffix(':00')}{m[3].lower()}"] = m[0]

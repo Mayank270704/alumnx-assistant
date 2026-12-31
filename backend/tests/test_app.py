@@ -227,12 +227,64 @@ async def test_remote_means_confirmed_remote_and_strangers_get_no_job(api):
     assert found["jobs"] == [] and len(found["hidden"]) == 2
 
 
+@pytest.mark.parametrize("said", [
+    ["[NOT_COVERED]"], ["The Knowledge Base does not mention this."], ["It pays ₹99,000."] * 3])
+async def test_found_jobs_never_get_a_not_covered_reply(api, said):
+    chat = await api.chat()
+    api.script(FIND, *said)
+    await confirm(api, chat)
+    reply = last(await api.say(chat, "Find jobs for me"))
+    assert reply["content"].startswith("*AI Engineer* at Test One fits you best, with a score of 80 out of 100.")
+    assert "- You can learn Docker in the Alpha Course, Week 3" in reply["content"]
+
+
+async def test_scores_and_years_may_be_said(api):
+    chat = await api.chat()
+    said = "The AI Engineer job is an 80% match. You have 1 year of experience."
+    api.script(FIND, said)
+    await confirm(api, chat)
+    assert last(await api.say(chat, "Find jobs for me"))["content"] == said
+
+
 async def test_what_if_i_learn_docker(api):
     chat = await api.chat()
     api.script(("find_jobs", {"skills_to_learn": ["Docker"]}), "Docker helps.")
     await confirm(api, chat)
     best = last(await api.say(chat, "What if I learn Docker?"))["payload"]["jobs"]["jobs"][0]["match"]
     assert (best["score"], best["score_if_learned"]) == (80, 100)
+
+
+async def test_what_the_ai_sees_about_jobs(api):
+    seen = []
+
+    def look(contents):
+        seen.append(contents[-1].parts[0].function_response.response)
+        return "Here are your jobs."
+    chat = await api.chat()
+    search = ("find_jobs", {"locations": ["Pune"], "skills_to_learn": ["Docker"]})
+    api.script(search, look, search, look)
+    await confirm(api, chat)
+    # The button under the resume uses the confirmed details, not a place from an earlier search.
+    await api.say(chat, "Find jobs that fit my resume")
+    await api.say(chat, "What if I learn Docker in Pune?")
+    assert "asked_for" not in seen[0] and seen[1]["asked_for"] == "Pune"
+    job = seen[0]["jobs"][0]
+    assert "link" not in job and job["match"]["learned_covers"] == ["Docker"]
+    assert job["match"]["taught_by_alumnx"] == {"Docker": "Alpha Course, Week 3"}
+    assert job["match"]["no_course_mentioned"] == []
+
+
+async def test_test_scripts_stay_out_of_the_dashboard(api):
+    chat = await api.chat()
+    await api.login("judge@example.test")
+    api.script("Hello.")
+    await api.say(chat, "Tell me something")
+    before = (await api.req("GET", "/api/admin/overview")).json()
+    await db.pool.execute("insert into ai_calls (user_id, stage, model, input_tokens) "
+                          "values (gen_random_uuid(), 'write_answer', 'm', 500)")
+    after = (await api.req("GET", "/api/admin/overview")).json()
+    assert after["usage"] == before["usage"] and after["trend"] == before["trend"]
+    assert after["quota"]["used"] == before["quota"]["used"] + 1
 
 
 async def test_portal_down_is_not_no_jobs(api):

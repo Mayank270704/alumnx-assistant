@@ -9,7 +9,7 @@ export interface Profile {
 }
 
 export interface Match {
-  score: number; score_if_learned?: number;
+  score: number; score_if_learned?: number; learned_covers?: string[];
   parts: { skills: number; experience: number; preferences: number };
   have: string[]; missing: string[]; skills_listed?: boolean;
   learn: { skill: string; course: string; week: string }[];

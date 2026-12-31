@@ -21,6 +21,7 @@ def test_facts_are_the_same_in_any_format():
     assert set(find_facts("Rs 10k")) == set(find_facts("INR 10,000/-")) == {"money 10000"}
     assert set(find_facts("₹1.5 lakh")) == set(find_facts("1,50,000 rupees"))
     assert set(find_facts("Feb 5th")) == set(find_facts("5 February 2027")) == {"date 5-2"}
+    assert set(find_facts("1.5 years")) == {"year 1.5"}
     assert set(find_facts("twelve weeks")) == set(find_facts("12-week")) == {"week 12"}
 
 
@@ -103,7 +104,7 @@ def test_the_real_portal_format():
         "required_degree": "", "work_mode": "onsite"}
     assert _read_by_code(agent)["min_years"] == 5
     assert in_place(agent, ["Bangalore"]) and in_place(agent, ["Hyderabad, Telangana"])
-    assert not in_place(agent, ["Pune"])
+    assert not in_place(agent, ["Pune"]) and not in_place(agent, ["Pune", "India"]) and in_place(agent, ["India"])
 
 
 def test_broader_skills_and_fresher_roles():

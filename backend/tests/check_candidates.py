@@ -43,8 +43,13 @@ def show(result: dict) -> list[str]:
     return lines + [f"- hidden: {h['title']}: {h['reason']}" for h in result.get("hidden", [])[:3]]
 
 
+async def no_count(*_) -> None:
+    """Test questions stay out of the dashboard counters."""
+
+
 async def main() -> None:
     await db.connect()
+    db.count = no_count
     await kb.load()
     llm, portal, user = Gemini(), JobsPortal(), uuid.uuid4()
     await db.pool.execute("insert into users (id, role) values ($1, 'judge')", user)

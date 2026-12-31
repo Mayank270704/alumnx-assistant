@@ -15,6 +15,10 @@ from app.llm import Gemini
 HERE = Path(__file__).parent
 
 
+async def no_count(*_) -> None:
+    """Test questions stay out of the dashboard counters."""
+
+
 async def ask(llm: Gemini, user: User, chat: uuid.UUID, text: str) -> dict:
     await db.pool.execute(
         "insert into messages (conversation_id, user_id, role, content) values ($1, $2, 'user', $3)",
@@ -40,6 +44,7 @@ def passed(item: dict, reply: dict) -> bool:
 
 async def main() -> None:
     await db.connect()
+    db.count = no_count
     print("Knowledge Base sections:", await kb.load())
     llm, user = Gemini(), User(uuid.uuid4(), "judge", True)
     await db.pool.execute("insert into users (id, role) values ($1, 'judge')", user.id)

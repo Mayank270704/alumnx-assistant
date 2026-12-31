@@ -25,7 +25,9 @@ async def overview(days: int) -> dict:
         f"""select coalesce(sum(input_tokens), 0) as input, coalesce(sum(output_tokens), 0) as output,
                    coalesce(sum(cost_usd), 0)::float as cost, coalesce(sum(paid_usd), 0)::float as paid,
                    count(*) as calls, coalesce(sum(retries), 0) as retries
-            from ai_calls where created_at >= {_SINCE_TIME}""", days))
+            from ai_calls where user_id in (select id from users) and created_at >= {_SINCE_TIME}""", days))
+    # The test scripts remove their user at the end. Their calls count for the
+    # daily limit below, but not in the numbers above.
     used = await calls_today()
     queries = counts.get(("queries", ""), 0)
     return {
@@ -38,7 +40,8 @@ async def overview(days: int) -> dict:
         "cost_per_query": usage["cost"] / queries if queries else 0,
         "blocked": labelled("blocked"),
         "saved_answers": counts.get(("saved_answer", ""), 0),
-        "not_covered": counts.get(("not_covered", ""), 0),
+        "not_covered": await db.pool.fetchval(
+            f"select count(*) from messages where not_covered and created_at >= {_SINCE_TIME}", days),
         "facts_stopped": counts.get(("fact_check", "stopped"), 0),
         "skill_gaps": labelled("skill_gap"),
         "categories": await rows(
@@ -54,13 +57,15 @@ async def overview(days: int) -> dict:
         "stages": await rows(
             f"""select stage, count(*) as calls, sum(input_tokens) as input, sum(output_tokens) as output,
                        sum(cost_usd)::float as cost
-                from ai_calls where created_at >= {_SINCE_TIME} group by 1 order by cost desc"""),
+                from ai_calls where user_id in (select id from users) and created_at >= {_SINCE_TIME}
+                group by 1 order by cost desc"""),
         "trend": await rows(
             f"""select d::date::text as day, coalesce(sum(a.input_tokens + a.output_tokens), 0) as tokens,
                        coalesce(sum(a.cost_usd), 0)::float as cost
                 from generate_series({_SINCE}::timestamp,
                                      (now() at time zone 'Asia/Kolkata')::date::timestamp, interval '1 day') d
                 left join ai_calls a on (a.created_at at time zone 'Asia/Kolkata')::date = d::date
+                     and a.user_id in (select id from users)
                 group by 1 order by 1"""),
         "unanswered": await rows(
             f"""select q.content as question, a.created_at::text as at, a.conversation_id::text as conversation

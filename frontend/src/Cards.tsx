@@ -8,10 +8,15 @@ export const STAGES: Record<string, string> = {
   job_requirements: "Read job posts", summary: "Summarise old messages", insight: "Judge sentiment",
 };
 
-/** Small, safe formatting: *bold* and "- " lists. No HTML is ever inserted. */
+/** Small, safe formatting: *bold*, "- " lists and https links. No HTML is ever inserted. */
 export function Rich({ text }: { text: string }) {
+  const links = (text: string) => text.split(/(\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|https:\/\/[^\s)*]*[^\s)*.,!?;:])/).map((part, i) => {
+    const named = /^\[(.+)\]\((https:.+)\)$/.exec(part);
+    const url = named?.[2] ?? (part.startsWith("https://") ? part : "");
+    return url ? <a key={i} href={url} target="_blank" rel="noopener noreferrer">{named?.[1] ?? url}</a> : part;
+  });
   const bold = (line: string) => line.split(/(\*{1,2}[^*\n]+\*{1,2})/).map((part, i) =>
-    /^\*.+\*$/.test(part) ? <strong key={i}>{part.replace(/\*/g, "")}</strong> : part);
+    /^\*.+\*$/.test(part) ? <strong key={i}>{links(part.replace(/\*/g, ""))}</strong> : <span key={i}>{links(part)}</span>);
   return <>{text.split("\n").map((line, i) => {
     const item = /^\s*[-•*]\s+(.*)/.exec(line);
     return item ? <div key={i} className="bullet">{bold(item[1])}</div>
@@ -20,19 +25,21 @@ export function Rich({ text }: { text: string }) {
 }
 
 export function JobCards({ data, onWhatIf }: { data: JobResult; onWhatIf: (skill: string) => void }) {
+  const learned = data.what_if?.skills.join(", ") ?? "";
   return (
     <div className="jobs">
       {data.what_if && <p className="what-if">With <b>{data.what_if.skills.join(", ")}</b>,{" "}
         {data.what_if.better_matches === 1 ? "1 job fits" : `${data.what_if.better_matches || "no"} jobs fit`} you better.</p>}
-      {data.jobs.map((job) => <JobCard key={job.link} job={job} onWhatIf={onWhatIf} />)}
+      {data.jobs.map((job) => <JobCard key={job.link} job={job} learned={learned} onWhatIf={onWhatIf} />)}
       {!data.personal_score && <p className="muted">Upload a resume to see how well each job fits you.</p>}
-      {!!data.hidden?.length && <details><summary>{data.hidden.length} hidden: a must-have is missing</summary>
-        <ul>{data.hidden.map((h, i) => <li key={i}>{h.title}: {h.reason}</li>)}</ul></details>}
+      {!!data.hidden?.length && <details><summary>{data.hidden.length} other jobs left out: they do not fit your resume</summary>
+        <ul>{data.hidden.slice(0, 10).map((h, i) => <li key={i}>{h.title}: {h.reason}</li>)}
+        {data.hidden.length > 10 && <li>and {data.hidden.length - 10} more</li>}</ul></details>}
     </div>
   );
 }
 
-function JobCard({ job, onWhatIf }: { job: Job; onWhatIf: (skill: string) => void }) {
+function JobCard({ job, learned, onWhatIf }: { job: Job; learned: string; onWhatIf: (skill: string) => void }) {
   const m = job.match;
   return (
     <article className="job">
@@ -52,11 +59,14 @@ function JobCard({ job, onWhatIf }: { job: Job; onWhatIf: (skill: string) => voi
           {m.missing.slice(0, 6).map((s) => <button key={s} className="chip missing"
             title={`See your score if you learn ${s}`} onClick={() => onWhatIf(s)}>+ {s}</button>)}
         </div>
+        {!!m.learned_covers?.length && m.learned_covers.join(", ") !== learned &&
+          <p className="learn"><b>{learned}</b> also helps with: {m.learned_covers.join(", ")}</p>}
         {m.skills_listed === false &&
           <p className="muted">This listing does not show its skills here, so the score is less sure.</p>}
-        {m.learn.map((l) => <p key={l.skill} className="learn">{l.course
-          ? <><b>{l.skill}</b>: taught in {l.course}{l.week && `, ${l.week}`}</>
-          : <span className="muted">{l.skill}: the Knowledge Base does not mention a course for this.</span>}</p>)}
+        {m.learn.filter((l) => l.course).map((l) => <p key={l.skill} className="learn">
+          <b>{l.skill}</b>: taught in {l.course}{l.week && `, ${l.week}`}</p>)}
+        {m.learn.some((l) => !l.course) && <p className="learn muted">No Alumnx course is mentioned for:{" "}
+          {m.learn.filter((l) => !l.course).map((l) => l.skill).join(", ")}</p>}
       </>}
       <a href={job.link} target="_blank" rel="noopener noreferrer">View job ↗</a>
     </article>

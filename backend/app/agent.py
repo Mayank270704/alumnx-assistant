@@ -10,7 +10,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from . import db, facts, kb
-from .jobs import JobsPortal, JobsPortalDown, find_jobs
+from .jobs import JobsPortal, JobsPortalDown, find_jobs, spoken_facts, summary
 from .llm import AIBusy, CallContext, Gemini, QuotaReached, Step
 from .resume import Profile, get_profile
 
@@ -39,12 +39,16 @@ JOBS
 - Call find_jobs for any job search. Never name a job that the tool did not return.
 - The app shows each job as a card with its link and score, so do not repeat links or list every job.
   In 2 to 4 short lines, say why the best one fits, what is missing, and the course week that teaches it.
-- Mention an Alumnx course for a missing skill only when the tool result names one.
+- Each job lists "taught_by_alumnx" and "no_course_mentioned". Name a course only for the skills in
+  "taught_by_alumnx". Never write one sentence that puts a skill from "no_course_mentioned" in a course.
+- After find_jobs returns jobs, never reply with {NOT_COVERED}. That is only for questions about Alumnx.
 - With "none_fit_the_place_or_mode": true, first say that no job was found for what the user asked, and that
   these are from other places.
 - With "skills_listed": false, say that the listing does not show its skills, so the score is less sure.
-- With "personal_score": false, do not say how well a job matches the user. Offer a resume upload.
-- For "what if I learn X", call find_jobs with skills_to_learn.
+- With "personal_score": false, do not say how well a job matches the user, and do not speak about
+  scores. Offer a resume upload.
+- For "what if I learn X", call find_jobs with skills_to_learn, and keep the place of the last job search.
+  Then say which score goes up, from "score" to "score_if_learned". "learned_covers" is what X helps with there.
 
 ALWAYS
 - For other subjects, say in one line that you help with Alumnx and jobs.
@@ -92,6 +96,8 @@ _ONLY_NOT_COVERED = re.compile(
 GREETING_REPLY = ("Hello! 👋 I am the Alumnx AI Labs assistant.\n\nI can answer questions about Alumnx and its "
                   "courses, and find jobs that fit your resume. What would you like to know?")
 THANKS_REPLY = "You're welcome! 😊 Ask me anything else about Alumnx or jobs."
+# The button under the resume details sends this. It means the confirmed details, not an earlier search.
+CONFIRMED = "find jobs that fit my resume"
 JOBS_DOWN = "I cannot reach the Alumnx Jobs portal right now. This does not mean there are no jobs. Please try again."
 
 
@@ -165,6 +171,7 @@ class Turn:
         self.payload: dict = {}
         self.searches = 0
         self.not_covered = False
+        self.jobs_reply = ""  # set after a job search: what to say if the AI's own words cannot be used
         self.reply = ""
 
     async def run(self) -> AsyncIterator[dict]:
@@ -203,6 +210,10 @@ class Turn:
                 text = NOT_COVERED
                 if gate.sent:
                     yield {"type": "reset"}
+            if NOT_COVERED in text and self.jobs_reply:
+                self.reply = self.jobs_reply
+                yield {"type": "replace", "text": self.reply}
+                return
             if NOT_COVERED in text:
                 if self.searches < 2 and not last:
                     # The design promises a second search before saying "not covered".
@@ -234,8 +245,8 @@ class Turn:
                      "Write the answer again using only what the sections say.")])]
 
         # Every step was used and the facts still do not match: an honest reply beats a wrong one.
-        self.not_covered = True
-        self.reply = not_covered_reply()
+        self.not_covered = not self.jobs_reply
+        self.reply = self.jobs_reply or not_covered_reply()
         yield {"type": "replace", "text": self.reply}
 
     # ---- helpers ----------------------------------------------------------------------
@@ -284,6 +295,8 @@ class Turn:
         return result
 
     async def _find_jobs(self, args: dict, profile: Profile | None) -> dict:
+        if profile and self.question.strip().lower() == CONFIRMED:
+            args = {k: v for k, v in args.items() if k not in ("locations", "work_mode")}
         if profile:
             profile = profile.model_copy(update={
                 k: v for k, v in {"preferred_locations": args.get("locations"),
@@ -295,11 +308,29 @@ class Turn:
                                      work_mode=str(args.get("work_mode") or ""))
         except JobsPortalDown:
             self.payload["jobs_error"] = True
+            self.jobs_reply = JOBS_DOWN
             return {"error": JOBS_DOWN}
+        self.jobs_reply = summary(result) if "found" in result else ""
+        self.tool_text += "\n" + spoken_facts(result, profile)
         if result.get("jobs"):
             self.payload["jobs"] = {k: result[k] for k in
                                     ("jobs", "personal_score", "hidden", "what_if", "found", "unique") if k in result}
-        return result
+        # The AI needs only a few examples of what was hidden; the card shows all of them.
+        hidden = result.get("hidden", [])
+        return result | {"hidden": hidden[:3], "hidden_count": len(hidden),
+                         **({"jobs": [_job_for_ai(j) for j in result["jobs"]]} if "jobs" in result else {})}
+
+
+def _job_for_ai(job: dict) -> dict:
+    """The same job without its link (the card has it), and with taught and untaught skills kept apart."""
+    job = {k: v for k, v in job.items() if k != "link"}
+    if match := job.get("match"):
+        learn = match.get("learn", [])
+        job["match"] = {k: v for k, v in match.items() if k != "learn"} | {
+            "taught_by_alumnx": {x["skill"]: ", ".join(filter(None, [x["course"], x["week"]]))
+                                 for x in learn if x["course"]},
+            "no_course_mentioned": [x["skill"] for x in learn if not x["course"]]}
+    return job
 
 
 def _status(tool: str) -> str:
